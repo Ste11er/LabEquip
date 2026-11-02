@@ -1,0 +1,36 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #1f2937;
+  background: #f8fafc;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 80px 24px;
+}
+
+h1 {
+  margin: 12px 0;
+  font-size: clamp(28px, 5vw, 44px);
+}
+
+.eyebrow {
+  color: #475569;
+  font-size: 14px;
+}
+
+.intro {
+  margin-bottom: 40px;
+  line-height: 1.8;
+}
+
+.connected {
+  color: #15803d;
+}
