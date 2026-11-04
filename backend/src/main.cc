@@ -1,4 +1,5 @@
 #include "controllers/HealthController.h"
+#include "controllers/ResourceController.h"
 #include "controllers/StudentAuthController.h"
 
 #include <drogon/drogon.h>
@@ -19,6 +20,7 @@ int main()
     const auto adapter = std::getenv("LAB_AUTH_ADAPTER_URL");
     lab::registerStudentAuthController(database, adapter ? adapter : "http://127.0.0.1:8081", secret);
     lab::registerHealthController();
+    lab::registerResourceController(database);
     drogon::app().enableSession(3600, drogon::Cookie::SameSite::kStrict, "LAB_SESSION")
         .addListener("127.0.0.1", 8080).run();
 }

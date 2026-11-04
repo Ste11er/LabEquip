@@ -19,6 +19,7 @@ from service import AuthService, ThreadingHTTPServer, make_handler
 from test_service import FakeCAS
 sys.path.insert(0, str(ROOT / "database"))
 from create_local_account import provision_sql
+from resource_queries import check_resources
 
 
 class Browser:
@@ -70,9 +71,10 @@ def run():
                 else:
                     raise RuntimeError("Temporary PostgreSQL did not start")
                 psql = ["psql", "-h", "127.0.0.1", "-p", str(pg_port), "-d", "postgres", "-v", "ON_ERROR_STOP=1"]
-                subprocess.run(psql + ["-f", str(ROOT / "database/schema.sql")], check=True, stdout=subprocess.DEVNULL)
-                subprocess.run(psql + ['-c', "INSERT INTO laboratories(code,name) VALUES ('LAB-A','实验室甲'),('LAB-B','实验室乙')"],
+                # Upgrade the laboratories table from the PB-02 schema without losing rows.
+                subprocess.run(psql + ['-c', "CREATE TABLE laboratories (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL); INSERT INTO laboratories(code,name) VALUES ('LAB-A','实验室甲'),('LAB-B','实验室乙')"],
                                check=True, stdout=subprocess.DEVNULL)
+                subprocess.run(psql + ["-f", str(ROOT / "database/schema.sql")], check=True, stdout=subprocess.DEVNULL)
                 for account, name, role, password, labs in [
                     ('teacher-a', '测试教师', 'teacher', 'Teacher-päss-42', []),
                     ('admin-a', '管理员甲', 'administrator', 'Admin-pass-42', ['LAB-A']),
@@ -193,6 +195,8 @@ def run():
                 assert local_login()[0] == 200
                 assert login('good')[1]['user']['role'] == 'student'
                 print('PASS membership revocation, staff logout replay and student/local identity switching')
+
+                check_resources(browser, student_browser, psql)
 
                 subprocess.run(psql + ["-c", "DROP TABLE students"], check=True, stdout=subprocess.DEVNULL)
                 assert login("good")[0] == 503

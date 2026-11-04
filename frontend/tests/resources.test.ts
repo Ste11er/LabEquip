@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'node:test'
+import { listLaboratories, searchResources } from '../src/api/resources.ts'
+
+const originalFetch = globalThis.fetch
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
+
+test('catalog requests all resources with session cookies and no cache', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/resources')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.body, undefined)
+    return Response.json({ resources: [] })
+  }
+  assert.deepEqual(await searchResources({ laboratoryId: '', name: '  ' }), [])
+})
+
+test('combined laboratory/name filters preserve literal Unicode and special characters', async () => {
+  globalThis.fetch = async (url) => {
+    const request = new URL(String(url), 'http://localhost')
+    assert.equal(request.pathname, '/api/resources')
+    assert.equal(request.searchParams.get('lab_id'), '3')
+    assert.equal(request.searchParams.get('name'), "显微镜 & 50%_O'Brien")
+    return Response.json({ resources: [{ code: 'EQ-1' }] })
+  }
+  const result = await searchResources({
+    laboratoryId: '3',
+    name: " 显微镜 & 50%_O'Brien ",
+  })
+  assert.equal(result[0].code, 'EQ-1')
+})
+
+test('laboratory options use the catalog route instead of management grants', async () => {
+  globalThis.fetch = async (url) => {
+    assert.equal(url, '/api/labs')
+    return Response.json({ laboratories: [{ id: '2', name: '材料实验室' }] })
+  }
+  assert.equal((await listLaboratories())[0].name, '材料实验室')
+})
+
+test('authentication and database errors remain errors instead of empty results', async () => {
+  for (const status of [401, 503]) {
+    globalThis.fetch = async () =>
+      Response.json({ message: '请重新登录或稍后重试' }, { status })
+    await assert.rejects(
+      searchResources({ laboratoryId: '', name: '' }),
+      /请重新登录或稍后重试/,
+    )
+  }
+})
+
+test('network and non-JSON failures show resource-specific errors', async () => {
+  globalThis.fetch = async () => {
+    throw new TypeError('fetch failed')
+  }
+  await assert.rejects(listLaboratories(), /无法连接资源服务/)
+  globalThis.fetch = async () =>
+    new Response('<html>error</html>', { status: 502 })
+  await assert.rejects(listLaboratories(), /无效响应/)
+})

@@ -23,6 +23,21 @@ CREATE TABLE IF NOT EXISTS laboratories (
     name TEXT NOT NULL
 );
 
+ALTER TABLE laboratories
+    ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'disabled'));
+
+CREATE TABLE IF NOT EXISTS equipment (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE CHECK (code <> ''),
+    name TEXT NOT NULL CHECK (name <> ''),
+    laboratory_id BIGINT NOT NULL REFERENCES laboratories(id),
+    purpose TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled'))
+);
+
 CREATE TABLE IF NOT EXISTS administrator_labs (
     account_id BIGINT NOT NULL REFERENCES local_accounts(id),
     lab_id BIGINT NOT NULL REFERENCES laboratories(id),

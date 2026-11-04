@@ -10,6 +10,7 @@ import {
   managedLab,
 } from '../api/auth'
 import type { AuthenticatedUser, ManagedLab } from '../types/auth'
+import ResourceCatalog from './ResourceCatalog.vue'
 
 const user = ref<AuthenticatedUser | null>(null)
 const mode = ref<'student' | 'local'>('student')
@@ -124,7 +125,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="login-page">
+  <main class="login-page" :class="{ 'signed-in': user }">
     <p class="eyebrow">实验室与设备管理系统</p>
     <h1>
       {{
@@ -157,6 +158,7 @@ onMounted(async () => {
         </p>
       </section>
       <button :disabled="busy" @click="signOut">退出登录</button>
+      <ResourceCatalog />
     </template>
     <template v-else>
       <nav aria-label="登录入口">
@@ -241,6 +243,9 @@ onMounted(async () => {
 <style scoped>
 .login-page {
   max-width: 520px;
+}
+.login-page.signed-in {
+  max-width: 1100px;
 }
 .login-form fieldset {
   border: 0;
