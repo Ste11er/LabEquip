@@ -5,6 +5,21 @@ export interface Student {
   role: 'student'
 }
 
+export interface LocalUser {
+  id: string
+  account: string
+  name: string
+  role: 'teacher' | 'administrator'
+}
+
+export type AuthenticatedUser = Student | LocalUser
+
+export interface ManagedLab {
+  id: string
+  code: string
+  name: string
+}
+
 export type LoginResult =
-  | { status: 'authenticated'; user: Student }
+  | { status: 'authenticated'; user: AuthenticatedUser }
   | { status: 'mfa_required'; expires_in: number }

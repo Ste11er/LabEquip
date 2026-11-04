@@ -1,4 +1,4 @@
-import type { LoginResult, Student } from '../types/auth'
+import type { AuthenticatedUser, LoginResult, ManagedLab } from '../types/auth'
 
 export class AuthError extends Error {
   readonly status: number
@@ -12,7 +12,7 @@ export class AuthError extends Error {
 async function request<T>(path: string, body?: object): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`/api/auth${path}`, {
+    response = await fetch(`/api${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -42,16 +42,16 @@ export function loginStudent(
   account: string,
   password: string,
 ): Promise<LoginResult> {
-  return request('/student/login', { account, password })
+  return request('/auth/student/login', { account, password })
 }
 
 export function verifyStudent(code: string): Promise<LoginResult> {
-  return request('/student/verify', { code })
+  return request('/auth/student/verify', { code })
 }
 
-export async function currentStudent(): Promise<Student | null> {
+export async function currentUser(): Promise<AuthenticatedUser | null> {
   try {
-    return (await request<{ user: Student }>('/me')).user
+    return (await request<{ user: AuthenticatedUser }>('/auth/me')).user
   } catch (error) {
     if (error instanceof AuthError && error.status === 401) return null
     throw error
@@ -59,5 +59,25 @@ export async function currentStudent(): Promise<Student | null> {
 }
 
 export async function logout(): Promise<void> {
-  await request('/logout', {})
+  await request('/auth/logout', {})
+}
+
+export function loginLocal(
+  account: string,
+  password: string,
+): Promise<LoginResult> {
+  return request('/auth/local/login', { account, password })
+}
+
+export async function managedLabs(): Promise<ManagedLab[]> {
+  return (await request<{ laboratories: ManagedLab[] }>('/admin/labs'))
+    .laboratories
+}
+
+export async function managedLab(id: string): Promise<ManagedLab> {
+  return (
+    await request<{ laboratory: ManagedLab }>(
+      `/admin/labs/${encodeURIComponent(id)}`,
+    )
+  ).laboratory
 }

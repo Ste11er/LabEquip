@@ -18,14 +18,16 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(drogon)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_executable(lab_backend
     src/main.cc
     src/controllers/HealthController.cc
     src/controllers/StudentAuthController.cc
+    src/services/PasswordVerifier.cc
 )
 target_include_directories(lab_backend PRIVATE src)
-target_link_libraries(lab_backend PRIVATE Drogon::Drogon)
+target_link_libraries(lab_backend PRIVATE Drogon::Drogon OpenSSL::Crypto)
 
 if(MSVC)
     target_compile_options(lab_backend PRIVATE /W4)

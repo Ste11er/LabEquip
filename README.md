@@ -81,7 +81,7 @@ docker compose up -d database
 
 在 `.env` 中填写随机生成的 `LAB_AUTH_SECRET`（可运行 `openssl rand -hex 32` 生成）。该值由后端和本机认证适配服务共享，不填写到前端环境变量。
 
-新数据库首次初始化会执行 `database/schema.sql`。已有数据库需在 `EXP` 中手动应用学生表：
+新数据库首次初始化会执行 `database/schema.sql`。已有数据库需在 `EXP` 中应用新增的学生、本地账号及实验室授权表：
 
 ```bash
 set -a
@@ -118,6 +118,29 @@ auth-adapter/.venv/bin/python auth-adapter/service.py
 
 首次使用真实账号需人工验证：有效学生账号登录、短信二次验证（如要求）、刷新后仍可识别身份、重复登录对应同一本地学生记录、退出后身份接口返回 401。请勿将真实账号密码或验证码写入测试文件、日志或提交记录。
 
+## 教师与管理员登录
+
+PB-02 使用数据库预建的本地账号。先按“数据库”部分应用 `schema.sql` 并加载 `.env`，再从 `EXP` 中运行账号预建工具：
+
+```bash
+python3 database/create_local_account.py --account teacher01 --name '教师姓名' --role teacher
+```
+
+工具交互式输入并确认密码，不接受命令行密码参数。数据库仅保存随机盐和 PBKDF2-HMAC-SHA256 摘要（600000 次迭代）；摘要在 C++ 后端通过 OpenSSL 验证，密码不写入 SQL。工具要求密码长度为 8—1024 个 UTF-8 字节，账号重复时拒绝覆盖。
+
+管理员的管理范围使用已存在的实验室编号配置。例如，在开发数据库登记一个实验室后创建管理员：
+
+```bash
+psql "$LAB_DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO laboratories(code,name) VALUES ('LAB-001','教学实验室');"
+python3 database/create_local_account.py --account admin01 --name '管理员姓名' --role administrator --lab LAB-001
+```
+
+多个实验室重复传入 `--lab`。实验室编号不存在时，整笔账号创建事务回滚；不指定实验室的管理员可以登录，但管理列表为空，不具备其他实验室的访问权限。实验室完整档案维护属于后续故事，此处只建立权限关联需要的编号和名称。
+
+登录页选择“教师与管理员”入口。前端不选择或提交身份，教师或管理员角色由数据库确定。教师登录后进入教师入口，管理员可查看本人管理的实验室列表和只读详情；服务端对每次管理查询重新检查数据库中的角色与管理关系。学生和教师直接请求管理接口也会被拒绝。
+
+教师、管理员和学生共用本地会话、刷新恢复与退出接口。同一浏览器会话只保留当前身份，切换为本地登录会清理等待中的校园短信验证。教师和管理员登录不依赖校园认证适配服务的可用性。
+
 ## 检查与构建
 
 在 `frontend` 中执行：
@@ -143,7 +166,7 @@ auth-adapter/.venv/bin/python -m unittest discover -s auth-adapter -p test_servi
 auth-adapter/.venv/bin/python backend/tests/student_auth_integration.py
 ```
 
-集成测试使用临时 PostgreSQL、测试 CAS 和真实 C++ HTTP 路由，覆盖身份关联、错误凭据、短信验证、会话及数据库失败；不请求校园服务。测试需要本机 8080 端口空闲，结束后关闭临时服务并清理临时数据库。
+集成测试使用临时 PostgreSQL、测试 CAS 和真实 C++ HTTP 路由，覆盖学生身份关联、短信验证、本地密码验证、角色及实验室授权、授权撤销、退出会话失效、账号预建事务回滚及数据库失败；不请求校园服务。测试需要本机 8080 端口空闲，结束后关闭临时服务并清理临时数据库。
 
 ## 协作约定
 

@@ -1,6 +1,10 @@
 #include "StudentAuthController.h"
+#include "services/PasswordVerifier.h"
 
 #include <drogon/drogon.h>
+#include <trantor/utils/ConcurrentTaskQueue.h>
+#include <algorithm>
+#include <cctype>
 
 namespace lab
 {
@@ -29,6 +33,7 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
     drogon::orm::DbClientPtr database;
     std::string adapterUrl;
     std::string secret;
+    trantor::ConcurrentTaskQueue passwords{2, "local-passwords"};
 
     void callAdapter(const std::string &path, const Json::Value &body,
                      std::function<void(int, const Json::Value &)> callback)
@@ -66,7 +71,7 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
     void authenticate(const drogon::HttpRequestPtr &request, Callback callback, bool verify)
     {
         const auto session = request->session();
-        session->erase("student");
+        session->erase("user");
         const auto body = request->getJsonObject();
         const auto valid = [&body](const char *key) {
             return body && body->isObject() && (*body)[key].isString() &&
@@ -132,7 +137,7 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
                     student["name"] = rows[0]["name"].as<std::string>();
                     student["role"] = "student";
                     session->changeSessionIdToClient();
-                    session->insert("student", student);
+                    session->insert("user", student);
                     Json::Value body;
                     body["status"] = "authenticated";
                     body["user"] = student;
@@ -142,6 +147,114 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
                     error(callback, 503, "无法保存本地学生身份，请稍后重新登录。");
                 }, result["campus_id"].asString(), result["name"].asString());
         });
+    }
+
+    void authenticateLocal(const drogon::HttpRequestPtr &request, Callback callback)
+    {
+        auto session = request->session();
+        session->erase("user");
+        cancelPending(session);
+        const auto body = request->getJsonObject();
+        if (!body || !body->isObject() || !(*body)["account"].isString() ||
+            (*body)["account"].asString().empty() || !(*body)["password"].isString() ||
+            (*body)["password"].asString().empty() || (*body)["password"].asString().size() > 1024)
+        {
+            error(callback, 400, "请输入本地账号和密码（密码最多 1024 个 UTF-8 字节）。");
+            return;
+        }
+        auto self = shared_from_this();
+        database->execSqlAsync(
+            "SELECT id, account, name, role, password_salt, password_hash FROM local_accounts WHERE account=$1",
+            [self, session, callback, password = (*body)["password"].asString()](const drogon::orm::Result &rows) {
+                if (rows.empty())
+                {
+                    error(callback, 401, "账号或密码错误。");
+                    return;
+                }
+                Json::Value user;
+                user["id"] = rows[0]["id"].as<std::string>();
+                user["account"] = rows[0]["account"].as<std::string>();
+                user["name"] = rows[0]["name"].as<std::string>();
+                user["role"] = rows[0]["role"].as<std::string>();
+                auto salt = rows[0]["password_salt"].as<std::string>();
+                auto digest = rows[0]["password_hash"].as<std::string>();
+                self->passwords.runTaskInQueue([self, session, callback, user, salt, digest, password] {
+                    if (!verifyLocalPassword(password, salt, digest))
+                    {
+                        error(callback, 401, "账号或密码错误。");
+                        return;
+                    }
+                    self->database->execSqlAsync(
+                        "UPDATE local_accounts SET last_login_at=now() WHERE id=$1",
+                        [session, callback, user](const drogon::orm::Result &) {
+                            session->changeSessionIdToClient();
+                            session->insert("user", user);
+                            Json::Value result;
+                            result["status"] = "authenticated";
+                            result["user"] = user;
+                            respond(callback, 200, result);
+                        },
+                        [callback](const drogon::orm::DrogonDbException &) {
+                            error(callback, 503, "无法更新本地账号，请稍后重试。");
+                        }, user["id"].asString());
+                });
+            },
+            [callback](const drogon::orm::DrogonDbException &) {
+                error(callback, 503, "本地账号服务暂不可用。");
+            }, (*body)["account"].asString());
+    }
+
+    void managedLabs(const drogon::HttpRequestPtr &request, Callback callback,
+                     const std::string &labId = "")
+    {
+        const auto user = request->session()->get<Json::Value>("user");
+        if (user.isNull())
+        {
+            error(callback, 401, "请先登录。");
+            return;
+        }
+        if (user["role"] != "administrator")
+        {
+            error(callback, 403, "仅实验室管理员可以访问。");
+            return;
+        }
+        if (!labId.empty() && (labId.size() > 18 ||
+            !std::all_of(labId.begin(), labId.end(), [](unsigned char c) { return std::isdigit(c); })))
+        {
+            error(callback, 400, "实验室编号无效。");
+            return;
+        }
+        std::string sql = "SELECT l.id, l.code, l.name FROM laboratories l "
+                          "JOIN administrator_labs m ON m.lab_id=l.id "
+                          "JOIN local_accounts a ON a.id=m.account_id "
+                          "WHERE a.id=$1 AND a.role='administrator'";
+        if (!labId.empty()) sql += " AND l.id=$2";
+        sql += " ORDER BY l.code";
+        auto success = [callback, labId](const drogon::orm::Result &rows) {
+            if (!labId.empty() && rows.empty())
+            {
+                error(callback, 403, "无权访问该实验室。");
+                return;
+            }
+            Json::Value labs(Json::arrayValue);
+            for (const auto &row : rows)
+            {
+                Json::Value lab;
+                lab["id"] = row["id"].as<std::string>();
+                lab["code"] = row["code"].as<std::string>();
+                lab["name"] = row["name"].as<std::string>();
+                labs.append(lab);
+            }
+            Json::Value result;
+            if (labId.empty()) result["laboratories"] = labs;
+            else result["laboratory"] = labs[0];
+            respond(callback, 200, result);
+        };
+        auto failure = [callback](const drogon::orm::DrogonDbException &) {
+            error(callback, 503, "实验室权限服务暂不可用。");
+        };
+        if (labId.empty()) database->execSqlAsync(sql, success, failure, user["id"].asString());
+        else database->execSqlAsync(sql, success, failure, user["id"].asString(), labId);
     }
 };
 }
@@ -154,6 +267,18 @@ void registerStudentAuthController(const drogon::orm::DbClientPtr &database,
     auth->database = database;
     auth->adapterUrl = adapterUrl;
     auth->secret = adapterSecret;
+    drogon::app().registerHandler("/api/auth/local/login",
+        [auth](const drogon::HttpRequestPtr &request, Callback &&callback) {
+            auth->authenticateLocal(request, std::move(callback));
+        }, {drogon::Post});
+    drogon::app().registerHandler("/api/admin/labs",
+        [auth](const drogon::HttpRequestPtr &request, Callback &&callback) {
+            auth->managedLabs(request, std::move(callback));
+        }, {drogon::Get});
+    drogon::app().registerHandler("/api/admin/labs/{1}",
+        [auth](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
+            auth->managedLabs(request, std::move(callback), id);
+        }, {drogon::Get});
     drogon::app().registerHandler("/api/auth/student/login",
         [auth](const drogon::HttpRequestPtr &request, Callback &&callback) {
             auth->authenticate(request, std::move(callback), false);
@@ -164,14 +289,14 @@ void registerStudentAuthController(const drogon::orm::DbClientPtr &database,
         }, {drogon::Post});
     drogon::app().registerHandler("/api/auth/me",
         [](const drogon::HttpRequestPtr &request, Callback &&callback) {
-            const auto student = request->session()->get<Json::Value>("student");
-            if (student.isNull())
+            const auto user = request->session()->get<Json::Value>("user");
+            if (user.isNull())
             {
                 error(callback, 401, "请先登录。");
                 return;
             }
             Json::Value body;
-            body["user"] = student;
+            body["user"] = user;
             respond(callback, 200, body);
         }, {drogon::Get});
     drogon::app().registerHandler("/api/auth/logout",

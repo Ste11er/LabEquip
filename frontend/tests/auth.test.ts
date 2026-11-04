@@ -2,8 +2,11 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import {
   AuthError,
-  currentStudent,
+  currentUser,
   loginStudent,
+  loginLocal,
+  managedLabs,
+  managedLab,
   logout,
   verifyStudent,
 } from '../src/api/auth.ts'
@@ -39,11 +42,11 @@ test('student password and SMS requests use cookies and JSON, without persistent
 test('only an unauthenticated response becomes a null current user', async () => {
   globalThis.fetch = async () =>
     Response.json({ message: '请先登录' }, { status: 401 })
-  assert.equal(await currentStudent(), null)
+  assert.equal(await currentUser(), null)
   globalThis.fetch = async () =>
     Response.json({ message: '数据库不可用' }, { status: 503 })
   await assert.rejects(
-    currentStudent(),
+    currentUser(),
     (error: unknown) => error instanceof AuthError && error.status === 503,
   )
 })
@@ -62,7 +65,48 @@ test('a non-JSON gateway response produces a usable error', async () => {
   globalThis.fetch = async () =>
     new Response('<html>unavailable</html>', { status: 502 })
   await assert.rejects(
-    currentStudent(),
+    currentUser(),
     (error: unknown) => error instanceof AuthError && error.status === 502,
   )
+})
+
+test('local login sends credentials without a client-controlled role', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/auth/local/login')
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      account: 'teacher-a',
+      password: 'secret',
+    })
+    return Response.json({
+      status: 'authenticated',
+      user: { id: '1', account: 'teacher-a', name: '教师', role: 'teacher' },
+    })
+  }
+  const result = await loginLocal('teacher-a', 'secret')
+  assert.equal(result.status, 'authenticated')
+})
+
+test('session restore supports staff identity and management uses protected routes', async () => {
+  globalThis.fetch = async (url) => {
+    if (url === '/api/auth/me')
+      return Response.json({
+        user: {
+          id: '1',
+          account: 'admin-a',
+          name: '管理员',
+          role: 'administrator',
+        },
+      })
+    if (url === '/api/admin/labs')
+      return Response.json({
+        laboratories: [{ id: '3', code: 'LAB-A', name: '实验室甲' }],
+      })
+    assert.equal(url, '/api/admin/labs/3')
+    return Response.json({
+      laboratory: { id: '3', code: 'LAB-A', name: '实验室甲' },
+    })
+  }
+  assert.equal((await currentUser())?.role, 'administrator')
+  assert.equal((await managedLabs())[0].id, '3')
+  assert.equal((await managedLab('3')).code, 'LAB-A')
 })

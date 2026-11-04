@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "auth-adapter"))
 from service import AuthService, ThreadingHTTPServer, make_handler
 from test_service import FakeCAS
+sys.path.insert(0, str(ROOT / "database"))
+from create_local_account import provision_sql
 
 
 class Browser:
@@ -29,7 +31,8 @@ class Browser:
         headers = {"Content-Type": "application/json"}
         if cookie:
             headers["Cookie"] = cookie
-        request = urllib.request.Request("http://127.0.0.1:8080/api/auth" + path,
+        route = path if path.startswith('/api/') else '/api/auth' + path
+        request = urllib.request.Request("http://127.0.0.1:8080" + route,
                                          data=None if body is None else json.dumps(body).encode(),
                                          headers=headers)
         try:
@@ -68,6 +71,22 @@ def run():
                     raise RuntimeError("Temporary PostgreSQL did not start")
                 psql = ["psql", "-h", "127.0.0.1", "-p", str(pg_port), "-d", "postgres", "-v", "ON_ERROR_STOP=1"]
                 subprocess.run(psql + ["-f", str(ROOT / "database/schema.sql")], check=True, stdout=subprocess.DEVNULL)
+                subprocess.run(psql + ['-c', "INSERT INTO laboratories(code,name) VALUES ('LAB-A','实验室甲'),('LAB-B','实验室乙')"],
+                               check=True, stdout=subprocess.DEVNULL)
+                for account, name, role, password, labs in [
+                    ('teacher-a', '测试教师', 'teacher', 'Teacher-päss-42', []),
+                    ('admin-a', '管理员甲', 'administrator', 'Admin-pass-42', ['LAB-A']),
+                    ('admin-b', '管理员乙', 'administrator', 'Admin-pass-43', ['LAB-B']),
+                    ('admin-none', '未分配管理员', 'administrator', 'Admin-pass-44', []),
+                    ('long-password', '长密码教师', 'teacher', 'Long-' + 'x' * 80 + '-end', []),
+                ]:
+                    subprocess.run(psql, input=provision_sql(account,name,role,password,labs), text=True,
+                                   check=True, stdout=subprocess.DEVNULL)
+                failed = subprocess.run(psql, input=provision_sql('bad-lab', '失败账号', 'administrator',
+                                                                 'temporary-password', ['MISSING']),
+                                        text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                assert failed.returncode != 0
+                assert subprocess.check_output(psql + ['-Atc', "SELECT count(*) FROM local_accounts WHERE account='bad-lab'"], text=True).strip() == '0'
                 env = dict(os.environ, LAB_AUTH_SECRET="test-secret",
                            LAB_DATABASE_URL=f"host=127.0.0.1 port={pg_port} dbname=postgres",
                            LAB_AUTH_ADAPTER_URL=f"http://127.0.0.1:{adapter.server_port}")
@@ -118,10 +137,74 @@ def run():
                 assert browser.request("/student/verify", {"code": "123456"})[0] == 400
                 print("PASS SMS challenge is session-bound, pending is unauthenticated, wrong code/replay rejected")
 
+                def local_login(account='teacher-a', password='Teacher-päss-42', client=browser, **extra):
+                    return client.request('/local/login', dict(account=account, password=password, **extra))
+
+                status, result, _ = local_login(role='administrator', managed_labs=['LAB-B'])
+                assert status == 200 and result['user']['role'] == 'teacher', result
+                assert result['user']['account'] == 'teacher-a' and 'campus_id' not in result['user']
+                assert 'password' not in str(result)
+                assert browser.request('/me')[1]['user']['role'] == 'teacher'
+                assert browser.request('/api/admin/labs')[0] == 403
+                for account, password in [('teacher-a','wrong-password'),('unknown','password'),('20240001','password')]:
+                    assert local_login(account,password)[0] == 401
+                    assert browser.request('/me')[0] == 401
+                assert browser.request('/local/login', [])[0] == 400
+                assert browser.request('/local/login', {'account': 'teacher-a', 'password': 'x' * 1025})[0] == 400
+                assert local_login('long-password','Long-' + 'x' * 80 + '-end')[0] == 200
+                assert local_login('long-password','Long-' + 'x' * 80 + '-different')[0] == 401
+                print('PASS Python-created salted passwords verify in C++; Unicode/long passwords, forged roles and invalid input checked')
+
+                assert local_login('admin-a', 'Admin-pass-42')[1]['user']['role'] == 'administrator'
+                status, payload, _ = browser.request('/api/admin/labs')
+                assert status == 200 and [lab['code'] for lab in payload['laboratories']] == ['LAB-A']
+                lab_a = payload['laboratories'][0]['id']
+                lab_b = subprocess.check_output(psql + ['-Atc', "SELECT id FROM laboratories WHERE code='LAB-B'"], text=True).strip()
+                assert browser.request('/api/admin/labs/' + lab_a)[0] == 200
+                assert browser.request('/api/admin/labs/' + lab_b)[0] == 403
+                assert browser.request('/api/admin/labs/not-an-id')[0] == 400
+                assert Browser().request('/api/admin/labs')[0] == 401
+                student_browser = Browser()
+                assert login('good', student_browser)[0] == 200
+                assert student_browser.request('/api/admin/labs')[0] == 403
+                assert local_login('admin-b','Admin-pass-43')[0] == 200
+                assert [lab['code'] for lab in browser.request('/api/admin/labs')[1]['laboratories']] == ['LAB-B']
+                assert browser.request('/api/admin/labs/' + lab_a)[0] == 403
+                assert local_login('admin-none', 'Admin-pass-44')[0] == 200
+                assert browser.request('/api/admin/labs')[1]['laboratories'] == []
+                assert browser.request('/api/admin/labs/' + lab_a)[0] == 403
+                print('PASS administrator listing/detail enforced by live DB membership; teacher/student/anonymous/other-admin denied')
+
+                assert local_login('admin-a','Admin-pass-42')[0] == 200
+                subprocess.run(psql + ['-c', "DELETE FROM administrator_labs WHERE account_id=(SELECT id FROM local_accounts WHERE account='admin-a')"],
+                               check=True, stdout=subprocess.DEVNULL)
+                assert browser.request('/api/admin/labs/' + lab_a)[0] == 403
+                assert browser.request('/api/admin/labs')[1]['laboratories'] == []
+                old_cookie = '; '.join(f'{c.name}={c.value}' for c in browser.cookies)
+                assert browser.request('/logout', {})[0] == 200
+                assert Browser().request('/me', cookie=old_cookie)[0] == 401
+                assert Browser().request('/api/admin/labs', cookie=old_cookie)[0] == 401
+                login('sms')
+                pending_clients = [client for client in FakeCAS.instances if not client.closed.is_set()]
+                assert pending_clients
+                assert local_login()[0] == 200
+                assert browser.request('/student/verify', {'code':'123456'})[0] == 400
+                assert pending_clients[-1].closed.wait(2)
+                assert local_login()[0] == 200
+                assert login('good')[1]['user']['role'] == 'student'
+                print('PASS membership revocation, staff logout replay and student/local identity switching')
+
                 subprocess.run(psql + ["-c", "DROP TABLE students"], check=True, stdout=subprocess.DEVNULL)
                 assert login("good")[0] == 503
                 assert browser.request("/me")[0] == 401
                 print("PASS failed local identity write never creates an authenticated session")
+                adapter.shutdown()
+                assert local_login()[0] == 200
+                subprocess.run(psql + ['-c', 'DROP TABLE administrator_labs; DROP TABLE local_accounts'],
+                               check=True, stdout=subprocess.DEVNULL)
+                assert local_login()[0] == 503
+                assert browser.request('/me')[0] == 401
+                print('PASS local login independent of CAS adapter; DB failure does not create local login state')
             finally:
                 if backend:
                     backend.terminate()
