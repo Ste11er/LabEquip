@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { listLaboratories, searchResources } from '../api/resources'
 import type { LaboratoryOption, Resource } from '../types/resources'
+import ResourceDetailView from './ResourceDetailView.vue'
 
 const laboratories = ref<LaboratoryOption[]>([])
 const resources = ref<Resource[]>([])
@@ -9,11 +10,13 @@ const laboratoryId = ref('')
 const name = ref('')
 const loading = ref(true)
 const errorMessage = ref('')
+const selectedResource = ref<Resource | null>(null)
 
 async function search() {
   loading.value = true
   errorMessage.value = ''
   resources.value = []
+  selectedResource.value = null
   try {
     const [options, results] = await Promise.all([
       listLaboratories(),
@@ -103,7 +106,13 @@ onMounted(search)
                 :key="`${resource.type}-${resource.id}`"
               >
                 <th scope="row">
-                  {{ resource.name }}
+                  <button
+                    type="button"
+                    class="detail-link"
+                    @click="selectedResource = resource"
+                  >
+                    {{ resource.name }} · 查看详情
+                  </button>
                   <small>
                     {{ resource.type === 'laboratory' ? '场地' : '设备' }} ·
                     {{ resource.code }}
@@ -138,6 +147,12 @@ onMounted(search)
         </div>
       </template>
     </template>
+    <ResourceDetailView
+      v-if="selectedResource"
+      :key="`${selectedResource.type}-${selectedResource.id}`"
+      :resource="selectedResource"
+      @close="selectedResource = null"
+    />
   </section>
 </template>
 
@@ -194,6 +209,15 @@ button {
 button:disabled {
   opacity: 0.6;
   cursor: wait;
+}
+.detail-link {
+  padding: 0;
+  border: 0;
+  min-height: 36px;
+  background: transparent;
+  color: #1e40af;
+  text-align: left;
+  text-decoration: underline;
 }
 .resource-table-scroll {
   overflow-x: auto;

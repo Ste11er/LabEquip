@@ -2,6 +2,7 @@ import type {
   LaboratoryOption,
   Resource,
   ResourceFilters,
+  ResourceDetail,
 } from '../types/resources'
 
 async function get<T>(path: string): Promise<T> {
@@ -39,4 +40,13 @@ export async function searchResources(
   if (filters.name.trim()) query.set('name', filters.name.trim())
   const suffix = query.size ? `?${query}` : ''
   return (await get<{ resources: Resource[] }>(`/resources${suffix}`)).resources
+}
+
+export function resourceDetail(
+  type: Resource['type'],
+  id: string,
+  date = '',
+): Promise<ResourceDetail> {
+  const query = date ? `?${new URLSearchParams({ date })}` : ''
+  return get(`/resources/${type}/${encodeURIComponent(id)}${query}`)
 }

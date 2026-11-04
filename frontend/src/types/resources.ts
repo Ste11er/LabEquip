@@ -21,3 +21,24 @@ export interface ResourceFilters {
   laboratoryId: string
   name: string
 }
+
+export interface ResourceSlot {
+  start_minute: number
+  end_minute: number
+  start_time: string
+  end_time: string
+  status: 'free' | 'occupied' | 'not_open' | 'disabled'
+  selectable: boolean
+  reason: string
+}
+
+export interface ResourceDetail {
+  resource: Resource
+  conditions: {
+    laboratory_access: string
+    equipment_qualification: string
+  }
+  date: string
+  timezone: 'Asia/Shanghai'
+  slots: ResourceSlot[]
+}

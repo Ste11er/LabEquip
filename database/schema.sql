@@ -43,3 +43,43 @@ CREATE TABLE IF NOT EXISTS administrator_labs (
     lab_id BIGINT NOT NULL REFERENCES laboratories(id),
     PRIMARY KEY (account_id, lab_id)
 );
+
+ALTER TABLE laboratories
+    ADD COLUMN IF NOT EXISTS access_requirement TEXT NOT NULL
+        DEFAULT '须具备本实验室准入权限';
+
+ALTER TABLE equipment
+    ADD COLUMN IF NOT EXISTS qualification_requirement TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS laboratory_openings (
+    laboratory_id BIGINT NOT NULL REFERENCES laboratories(id),
+    opening_date DATE NOT NULL,
+    start_minute SMALLINT NOT NULL CHECK (start_minute >= 0 AND start_minute % 30 = 0),
+    end_minute SMALLINT NOT NULL CHECK (end_minute <= 1440 AND end_minute % 30 = 0),
+    CHECK (start_minute < end_minute),
+    PRIMARY KEY (laboratory_id, opening_date, start_minute, end_minute)
+);
+
+CREATE TABLE IF NOT EXISTS equipment_openings (
+    equipment_id BIGINT NOT NULL REFERENCES equipment(id),
+    opening_date DATE NOT NULL,
+    start_minute SMALLINT NOT NULL CHECK (start_minute >= 0 AND start_minute % 30 = 0),
+    end_minute SMALLINT NOT NULL CHECK (end_minute <= 1440 AND end_minute % 30 = 0),
+    CHECK (start_minute < end_minute),
+    PRIMARY KEY (equipment_id, opening_date, start_minute, end_minute)
+);
+
+CREATE TABLE IF NOT EXISTS reservations (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    laboratory_id BIGINT REFERENCES laboratories(id),
+    equipment_id BIGINT REFERENCES equipment(id),
+    student_id BIGINT REFERENCES students(id),
+    local_account_id BIGINT REFERENCES local_accounts(id),
+    booking_date DATE NOT NULL,
+    start_minute SMALLINT NOT NULL CHECK (start_minute >= 0 AND start_minute % 30 = 0),
+    end_minute SMALLINT NOT NULL CHECK (end_minute <= 1440 AND end_minute % 30 = 0),
+    status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
+    CHECK (start_minute < end_minute),
+    CHECK (num_nonnulls(laboratory_id, equipment_id) = 1),
+    CHECK (num_nonnulls(student_id, local_account_id) = 1)
+);

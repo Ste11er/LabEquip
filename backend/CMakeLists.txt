@@ -26,6 +26,7 @@ add_executable(lab_backend
     src/controllers/ResourceController.cc
     src/controllers/StudentAuthController.cc
     src/services/PasswordVerifier.cc
+    src/services/ResourceAvailability.cc
 )
 target_include_directories(lab_backend PRIVATE src)
 target_link_libraries(lab_backend PRIVATE Drogon::Drogon OpenSSL::Crypto)

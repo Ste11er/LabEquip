@@ -20,6 +20,7 @@ from test_service import FakeCAS
 sys.path.insert(0, str(ROOT / "database"))
 from create_local_account import provision_sql
 from resource_queries import check_resources
+from resource_details import check_resource_details
 
 
 class Browser:
@@ -197,7 +198,9 @@ def run():
                 print('PASS membership revocation, staff logout replay and student/local identity switching')
 
                 check_resources(browser, student_browser, psql)
+                check_resource_details(student_browser, psql)
 
+                subprocess.run(psql + ["-c", "DROP TABLE reservations"], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(psql + ["-c", "DROP TABLE students"], check=True, stdout=subprocess.DEVNULL)
                 assert login("good")[0] == 503
                 assert browser.request("/me")[0] == 401

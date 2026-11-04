@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
-import { listLaboratories, searchResources } from '../src/api/resources.ts'
+import {
+  listLaboratories,
+  resourceDetail,
+  searchResources,
+} from '../src/api/resources.ts'
 
 const originalFetch = globalThis.fetch
 afterEach(() => {
@@ -60,4 +64,26 @@ test('network and non-JSON failures show resource-specific errors', async () => 
   globalThis.fetch = async () =>
     new Response('<html>error</html>', { status: 502 })
   await assert.rejects(listLaboratories(), /无效响应/)
+})
+
+test('resource detail keeps type and ID separate and requests the selected date', async () => {
+  const calls: unknown[] = []
+  globalThis.fetch = async (url, init) => {
+    calls.push(url)
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    return Response.json({ date: '2030-06-01', slots: [] })
+  }
+  await resourceDetail('equipment', '7', '2030-06-01')
+  await resourceDetail('laboratory', '7')
+  assert.deepEqual(calls, [
+    '/api/resources/equipment/7?date=2030-06-01',
+    '/api/resources/laboratory/7',
+  ])
+})
+
+test('missing detail remains an error rather than an empty schedule', async () => {
+  globalThis.fetch = async () =>
+    Response.json({ message: '未找到该资源' }, { status: 404 })
+  await assert.rejects(resourceDetail('equipment', '99'), /未找到该资源/)
 })
