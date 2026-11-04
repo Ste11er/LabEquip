@@ -1,4 +1,4 @@
-# 实验室设备预约
+# 实验室与设备管理系统
 
 多实验室设备统一查询与分时预约项目，前端采用 Vue 3、TypeScript、Vite 和 Element Plus，后端采用 C++20 和 Drogon，数据库选用 PostgreSQL。
 
@@ -39,6 +39,9 @@ sudo apt install build-essential cmake git pkg-config libssl-dev libjsoncpp-dev 
 在 `EXP/backend` 中启动后端：
 
 ```bash
+set -a
+source ../.env
+set +a
 cmake --preset dev
 cmake --build --preset dev --parallel 2
 ./build/dev/lab_backend
@@ -76,7 +79,44 @@ docker compose up -d database
 
 数据库名 `lab_equipment`，开发账号 `lab_dev`，密码见 `.env`，端口为 `127.0.0.1:5432`。数据保存在 Compose 卷中。停止服务使用 `docker compose stop`。
 
-当前健康检查只表示 HTTP 服务正常。数据库表与业务连接随设备、资格和预约功能加入。
+在 `.env` 中填写随机生成的 `LAB_AUTH_SECRET`（可运行 `openssl rand -hex 32` 生成）。该值由后端和本机认证适配服务共享，不填写到前端环境变量。
+
+新数据库首次初始化会执行 `database/schema.sql`。已有数据库需在 `EXP` 中手动应用学生表：
+
+```bash
+set -a
+source .env
+set +a
+psql "$LAB_DATABASE_URL" -v ON_ERROR_STOP=1 -f database/schema.sql
+```
+
+健康检查只表示 HTTP 服务正常；学生登录还需要 PostgreSQL 和本机认证适配服务均可用。
+
+## 学生登录
+
+在 `EXP` 中安装固定版本的 ZZU.Py，要求 Python 3.11+：
+
+```bash
+python3 -m venv auth-adapter/.venv
+auth-adapter/.venv/bin/pip install -r auth-adapter/requirements.txt
+```
+
+在独立终端中从 `EXP` 启动认证适配服务：
+
+```bash
+set -a
+source .env
+set +a
+auth-adapter/.venv/bin/python auth-adapter/service.py
+```
+
+适配服务监听 `127.0.0.1:8081`，只接受携带共享密钥的内部请求。浏览器通过 C++ 后端提交学生账号和密码；需要短信验证时显示验证码表单。验证码失败或过期后重新登录，返回账号登录会清理等待中的验证。
+
+认证成功后，后端按校园返回的学号创建或更新 PostgreSQL 学生记录，再建立本地会话。页面刷新通过 `/api/auth/me` 恢复显示；退出会清除会话，旧会话不能继续读取身份。会话空闲 1 小时过期，后端重启后需重新登录。
+
+校园密码不写入数据库、文件或浏览器存储，等待短信期间仅由认证适配客户端在内存中保留，最长 5 分钟，完成、取消或过期即关闭客户端。校园令牌不返回浏览器。本地会话使用 HttpOnly、SameSite=Strict Cookie；当前启动配置仅用于本机 HTTP 开发，公开部署时需配置 HTTPS 与 Secure Cookie。
+
+首次使用真实账号需人工验证：有效学生账号登录、短信二次验证（如要求）、刷新后仍可识别身份、重复登录对应同一本地学生记录、退出后身份接口返回 401。请勿将真实账号密码或验证码写入测试文件、日志或提交记录。
 
 ## 检查与构建
 
@@ -84,11 +124,26 @@ docker compose up -d database
 
 ```bash
 npm run typecheck
+npm test
 npm run format:check
 npm run build
 ```
 
 `npm run format` 统一前端格式；C++ 格式约定见 `backend/.clang-format`。前端构建产物位于 `frontend/dist`。`npm run preview` 仅预览静态构建，前后端联调使用 `npm run dev`。
+
+在 `EXP` 中运行认证适配单元测试：
+
+```bash
+auth-adapter/.venv/bin/python -m unittest discover -s auth-adapter -p test_service.py -v
+```
+
+安装 PostgreSQL 命令行工具并编译后端后，可运行集成测试：
+
+```bash
+auth-adapter/.venv/bin/python backend/tests/student_auth_integration.py
+```
+
+集成测试使用临时 PostgreSQL、测试 CAS 和真实 C++ HTTP 路由，覆盖身份关联、错误凭据、短信验证、会话及数据库失败；不请求校园服务。测试需要本机 8080 端口空闲，结束后关闭临时服务并清理临时数据库。
 
 ## 协作约定
 

@@ -1,0 +1,1 @@
+zzupy @ git+https://github.com/Illustar0/ZZU.Py.git@a9bd49a0b25879e87ce7eaf883559d434fef6a81

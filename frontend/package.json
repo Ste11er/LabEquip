@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/auth.test.ts",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "format": "prettier --write .",

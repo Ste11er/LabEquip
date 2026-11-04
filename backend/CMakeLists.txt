@@ -22,6 +22,7 @@ FetchContent_MakeAvailable(drogon)
 add_executable(lab_backend
     src/main.cc
     src/controllers/HealthController.cc
+    src/controllers/StudentAuthController.cc
 )
 target_include_directories(lab_backend PRIVATE src)
 target_link_libraries(lab_backend PRIVATE Drogon::Drogon)

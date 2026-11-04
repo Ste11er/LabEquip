@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import HomeView from './views/HomeView.vue'
+import StudentLoginView from './views/StudentLoginView.vue'
 </script>
 
 <template>
-  <HomeView />
+  <StudentLoginView />
 </template>
