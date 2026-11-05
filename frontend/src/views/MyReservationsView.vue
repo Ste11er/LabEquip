@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
 import { myReservation, myReservations } from '../api/resources'
 import type { MyReservation, MyReservationsResult } from '../types/resources'
 
@@ -66,7 +67,7 @@ onMounted(refresh)
         class="notifications"
         aria-label="系统取消通知"
       >
-        <h3>系统取消通知</h3>
+        <h3><AppIcon name="bell" />系统取消通知</h3>
         <ul>
           <li
             v-for="notice in result.notifications"
@@ -94,7 +95,7 @@ onMounted(refresh)
         暂无预约记录。
       </p>
       <template v-else>
-        <p role="status">
+        <p class="reservation-count" role="status">
           共 {{ result.reservations.length }} 条本人预约，所有时间均为北京时间。
         </p>
         <div class="table-scroll">
@@ -130,31 +131,40 @@ onMounted(refresh)
                   >
                   <small>{{ item.resource.laboratory.name }}</small>
                 </th>
-                <td>
-                  {{ item.date }}<br />{{ item.start_time }}—{{ item.end_time }}
+                <td data-label="预约时间">
+                  <div class="cell-content">
+                    {{ item.date }}<br />{{ item.start_time }}—{{
+                      item.end_time
+                    }}
+                  </div>
                 </td>
                 <td
+                  data-label="状态"
                   :class="
                     item.status === 'cancelled' ? 'cancelled' : 'confirmed'
                   "
                 >
-                  {{ item.status === 'cancelled' ? '已取消' : '已确认' }}
+                  <span class="cell-content">{{
+                    item.status === 'cancelled' ? '已取消' : '已确认'
+                  }}</span>
                 </td>
-                <td>
-                  <template v-if="item.cancellation">
-                    {{
-                      item.cancellation.source
-                        ? sources[item.cancellation.source]
-                        : '取消来源未记录'
-                    }}
-                    <p>{{ item.cancellation.reason || '取消原因未记录' }}</p>
-                    <small
-                      >取消时间：{{
-                        item.cancellation.cancelled_at || '未记录'
-                      }}</small
-                    >
-                  </template>
-                  <template v-else>预约已确认</template>
+                <td data-label="处理结果">
+                  <div class="cell-content">
+                    <template v-if="item.cancellation">
+                      {{
+                        item.cancellation.source
+                          ? sources[item.cancellation.source]
+                          : '取消来源未记录'
+                      }}
+                      <p>{{ item.cancellation.reason || '取消原因未记录' }}</p>
+                      <small
+                        >取消时间：{{
+                          item.cancellation.cancelled_at || '未记录'
+                        }}</small
+                      >
+                    </template>
+                    <template v-else>预约已确认</template>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -204,94 +214,3 @@ onMounted(refresh)
     </section>
   </section>
 </template>
-
-<style scoped>
-.my-reservations {
-  margin-top: 28px;
-  line-height: 1.6;
-}
-header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-button {
-  padding: 10px 12px;
-  border: 1px solid #94a3b8;
-  border-radius: 6px;
-  background: white;
-  color: #1e40af;
-  font: inherit;
-  cursor: pointer;
-}
-button:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-.notifications {
-  border: 1px solid #f59e0b;
-  background: #fffbeb;
-  border-radius: 8px;
-  padding: 16px;
-}
-.notifications ul {
-  padding-left: 20px;
-}
-.notifications li + li {
-  border-top: 1px solid #fcd34d;
-  margin-top: 16px;
-  padding-top: 8px;
-}
-.table-scroll {
-  overflow-x: auto;
-}
-table {
-  border-collapse: collapse;
-  width: 100%;
-  text-align: left;
-}
-caption {
-  text-align: left;
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-th,
-td {
-  padding: 14px 12px;
-  border-bottom: 1px solid #e2e8f0;
-  vertical-align: top;
-  min-width: 100px;
-  overflow-wrap: anywhere;
-}
-thead {
-  background: #e2e8f0;
-}
-tbody th {
-  font-weight: 400;
-  min-width: 190px;
-}
-strong,
-small {
-  display: block;
-  margin-top: 6px;
-}
-small {
-  color: #475569;
-}
-.confirmed {
-  color: #166534;
-}
-.cancelled,
-.error {
-  color: #b91c1c;
-}
-.reservation-detail {
-  border: 1px solid #94a3b8;
-  border-radius: 8px;
-  margin-top: 24px;
-  padding: 16px;
-  background: white;
-}
-</style>

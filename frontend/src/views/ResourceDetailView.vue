@@ -217,6 +217,7 @@ onMounted(load)
       </button>
       <button
         v-if="selection && resource.type === 'equipment' && canBookEquipment"
+        class="primary booking-submit"
         type="button"
         :disabled="submitting || date !== detail.date"
         @click="reserve"
@@ -229,110 +230,3 @@ onMounted(load)
     </template>
   </section>
 </template>
-
-<style scoped>
-.resource-detail {
-  margin-top: 24px;
-  padding: 20px;
-  border: 1px solid #94a3b8;
-  border-radius: 8px;
-  background: white;
-}
-header,
-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-header {
-  justify-content: space-between;
-}
-h3 {
-  margin: 0 0 12px;
-}
-input,
-button {
-  padding: 10px 12px;
-  border: 1px solid #94a3b8;
-  border-radius: 6px;
-  font: inherit;
-  background: white;
-  color: inherit;
-}
-button {
-  cursor: pointer;
-}
-.resource-facts {
-  line-height: 1.7;
-}
-.resource-facts div {
-  display: flex;
-  gap: 12px;
-  margin: 8px 0;
-}
-dt {
-  flex: 0 0 130px;
-  color: #475569;
-}
-dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.slots {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 10px;
-}
-.slots button {
-  min-height: 64px;
-}
-.slots small {
-  display: block;
-  margin-top: 4px;
-}
-.free {
-  background: #f0fdf4;
-  color: #166534;
-}
-.occupied {
-  background: #fffbeb;
-  color: #92400e;
-}
-.not_open {
-  background: #f1f5f9;
-  color: #475569;
-}
-.disabled {
-  background: #fef2f2;
-  color: #991b1b;
-}
-.slots button:disabled {
-  cursor: not-allowed;
-}
-.slots button.selected {
-  outline: 3px solid #1e40af;
-  outline-offset: -3px;
-  background: #dbeafe;
-  color: #1e3a8a;
-}
-.legend,
-.selection-note {
-  color: #475569;
-  line-height: 1.6;
-}
-.error {
-  color: #b91c1c;
-}
-.success {
-  color: #166534;
-}
-@media (max-width: 520px) {
-  .resource-detail {
-    padding: 12px;
-  }
-  .resource-facts div {
-    display: block;
-  }
-}
-</style>
