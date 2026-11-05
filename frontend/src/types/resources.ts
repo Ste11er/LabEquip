@@ -54,3 +54,42 @@ export interface EquipmentReservation extends EquipmentReservationInput {
   id: string
   status: 'confirmed'
 }
+
+export interface MyReservation {
+  id: string
+  date: string
+  start_minute: number
+  end_minute: number
+  start_time: string
+  end_time: string
+  status: 'confirmed' | 'cancelled'
+  resource: {
+    type: 'laboratory' | 'equipment'
+    id: string
+    code: string
+    name: string
+    location: string
+    laboratory: LaboratoryOption
+  }
+  cancellation: {
+    source: 'user' | 'administrator' | 'system' | null
+    reason: string
+    cancelled_at: string | null
+  } | null
+}
+
+export interface CancellationNotification {
+  reservation_id: string
+  resource_name: string
+  date: string
+  start_time: string
+  end_time: string
+  reason: string
+  cancelled_at: string | null
+}
+
+export interface MyReservationsResult {
+  timezone: 'Asia/Shanghai'
+  reservations: MyReservation[]
+  notifications: CancellationNotification[]
+}

@@ -36,7 +36,7 @@ class FakeCAS:
             raise OperationError()
 
     def get_user_info(self):
-        return SimpleNamespace(uid="20240001", name="测试学生",
+        return SimpleNamespace(uid="20240002" if self.account == "other" else "20240001", name="测试学生",
                                student_type="教师" if self.account == "staff" else "本科生")
 
     def close(self):

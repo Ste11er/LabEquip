@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import {
   bookEquipment,
+  myReservations,
+  myReservation,
   listLaboratories,
   resourceDetail,
   searchResources,
@@ -128,4 +130,44 @@ test('booking permission/conflict errors stay visible and uncertain network resu
   }
   await assert.rejects(bookEquipment(input), /结果暂无法确认/)
   assert.equal(calls, 1)
+})
+
+test('personal list and detail use session cookies without submitting an owner identity', async () => {
+  const calls: unknown[] = []
+  globalThis.fetch = async (url, init) => {
+    calls.push(url)
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.body, undefined)
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    if (url === '/api/reservations/me')
+      return Response.json({
+        timezone: 'Asia/Shanghai',
+        reservations: [],
+        notifications: [],
+      })
+    return Response.json({
+      reservation: {
+        id: '42',
+        status: 'cancelled',
+        cancellation: {
+          source: 'system',
+          reason: '设备停用',
+          cancelled_at: null,
+        },
+      },
+    })
+  }
+  assert.deepEqual((await myReservations()).notifications, [])
+  assert.equal((await myReservation('42')).cancellation?.reason, '设备停用')
+  assert.deepEqual(calls, ['/api/reservations/me', '/api/reservations/42'])
+})
+
+test('personal record permission, missing-record and database errors do not become empty records', async () => {
+  for (const status of [401, 403, 404, 503]) {
+    globalThis.fetch = async () =>
+      Response.json({ message: '本人预约读取失败' }, { status })
+    await assert.rejects(myReservations(), /本人预约读取失败/)
+    await assert.rejects(myReservation('42'), /本人预约读取失败/)
+  }
 })

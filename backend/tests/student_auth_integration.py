@@ -22,6 +22,7 @@ from create_local_account import provision_sql
 from resource_queries import check_resources
 from resource_details import check_resource_details
 from equipment_reservations import check_equipment_reservations
+from my_reservations import check_my_reservations
 
 
 class Browser:
@@ -48,6 +49,7 @@ class Browser:
 def run():
     # Refuse to share a port with an existing developer service.
     with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(("127.0.0.1", 8080))
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -201,6 +203,7 @@ def run():
                 check_resources(browser, student_browser, psql)
                 check_resource_details(student_browser, psql)
                 check_equipment_reservations(student_browser, psql)
+                check_my_reservations(student_browser, psql)
 
                 subprocess.run(psql + ["-c", "DROP TABLE laboratory_admissions; DROP TABLE equipment_qualifications"], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(psql + ["-c", "DROP TABLE reservations"], check=True, stdout=subprocess.DEVNULL)

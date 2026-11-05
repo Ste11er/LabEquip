@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS reservations (
     CHECK (num_nonnulls(student_id, local_account_id) = 1)
 );
 
+ALTER TABLE reservations
+    ADD COLUMN IF NOT EXISTS cancellation_source TEXT
+        CHECK (cancellation_source IN ('user', 'administrator', 'system')),
+    ADD COLUMN IF NOT EXISTS cancellation_reason TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+
 CREATE TABLE IF NOT EXISTS equipment_categories (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     code TEXT NOT NULL UNIQUE,

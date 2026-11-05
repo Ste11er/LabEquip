@@ -11,6 +11,7 @@ import {
 } from '../api/auth'
 import type { AuthenticatedUser, ManagedLab } from '../types/auth'
 import ResourceCatalog from './ResourceCatalog.vue'
+import MyReservationsView from './MyReservationsView.vue'
 
 const user = ref<AuthenticatedUser | null>(null)
 const mode = ref<'student' | 'local'>('student')
@@ -23,6 +24,7 @@ const checking = ref(true)
 const errorMessage = ref('')
 const labs = ref<ManagedLab[]>([])
 const selectedLab = ref<ManagedLab | null>(null)
+const currentView = ref<'resources' | 'reservations'>('resources')
 const roleName = computed(() =>
   user.value?.role === 'administrator'
     ? '实验室管理员'
@@ -38,6 +40,7 @@ function showError(error: unknown) {
 
 async function applyUser(value: AuthenticatedUser | null) {
   user.value = value
+  currentView.value = 'resources'
   labs.value = []
   selectedLab.value = null
   if (value?.role === 'administrator') labs.value = await managedLabs()
@@ -158,7 +161,25 @@ onMounted(async () => {
         </p>
       </section>
       <button :disabled="busy" @click="signOut">退出登录</button>
-      <ResourceCatalog :can-book-equipment="user.role !== 'administrator'" />
+      <nav v-if="user.role !== 'administrator'" aria-label="功能导航">
+        <button
+          :aria-pressed="currentView === 'resources'"
+          @click="currentView = 'resources'"
+        >
+          资源查询与预约
+        </button>
+        <button
+          :aria-pressed="currentView === 'reservations'"
+          @click="currentView = 'reservations'"
+        >
+          我的预约
+        </button>
+      </nav>
+      <ResourceCatalog
+        v-if="currentView === 'resources'"
+        :can-book-equipment="user.role !== 'administrator'"
+      />
+      <MyReservationsView v-else />
     </template>
     <template v-else>
       <nav aria-label="登录入口">

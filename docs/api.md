@@ -1,6 +1,6 @@
 # 身份认证、资源查询与实验室管理权限接口
 
-浏览器与后端同源访问，响应均为 JSON 且不缓存。登录态由 HttpOnly、SameSite=Strict 的 `LAB_SESSION` Cookie 管理；前端请求携带 Cookie，不保存令牌。以下接口实现 PB-01—PB-05。
+浏览器与后端同源访问，响应均为 JSON 且不缓存。登录态由 HttpOnly、SameSite=Strict 的 `LAB_SESSION` Cookie 管理；前端请求携带 Cookie，不保存令牌。以下接口实现 PB-01—PB-06。
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@
 | 400 | 请求参数无效、缺少必要字段，或没有当前会话对应的短信验证流程 |
 | 401 | 登录或验证码失败，或当前请求尚未登录、会话已失效 |
 | 403 | 校园返回的身份不属于学生，或当前用户无管理接口、目标实验室的访问权限 |
-| 404 | 资源详情对应的场地或设备不存在 |
+| 404 | 场地或设备不存在，或未找到本人有权读取的预约详情 |
 | 409 | 预约区间占用、资源关闭／停用或不在开放安排内 |
 | 410 | 短信验证已过期或已使用，需重新输入账号密码 |
 | 502 | 校园身份信息不完整，无法建立本地身份 |
@@ -136,6 +136,57 @@
 条件检查和插入由 `book_equipment` 在一次数据库事务内完成，持有实验室与设备行锁及必要授权行锁。`reservation_overlap_guard` 对整室和设备的有效预约写入统一检查冲突。并发争抢同一时段时仅一项确认；后到请求在等待锁后读取已提交的占用。实现采用 PostgreSQL 默认 `READ COMMITTED` 隔离级别及 `VOLATILE` 函数，后者在内部查询开始时取得新快照，见 [PostgreSQL 函数可变性说明](https://www.postgresql.org/docs/current/xfunc-volatility.html)。
 
 页面收到确认后保留编号，清除选择并重新读取时段；明确失败后也刷新状态。提交网络异常时不自动重试，提示用户先确认占用，避免在结果未知时再次提交。整室预约提交在 PB-14 实现。
+
+## 本人预约与处理结果
+
+| 方法与路径 | 成功响应 | 权限 |
+| --- | --- | --- |
+| `GET /api/reservations/me` | `{"timezone":"Asia/Shanghai","reservations":[],"notifications":[]}` | 仅学生或教师，返回本人的全部预约与系统取消通知 |
+| `GET /api/reservations/{id}` | `{"timezone":"Asia/Shanghai","reservation":预约对象}` | 仅可读取本人记录，格式无效的 ID 返回 400，他人或不存在记录统一返回 404 |
+
+两个接口未登录返回 401，管理员返回 403，数据库查询失败返回 503。预约人由会话中的 `role` 和 `id` 决定；客户端传入的人员、角色查询参数不改变范围。列表按预约日期、开始分钟及编号倒序排列，无记录返回两个空数组。详情 ID 接受不超过 18 位的数字字符串。
+
+预约对象示例：
+
+```json
+{
+  "id":"42",
+  "date":"2030-06-01",
+  "start_minute":540,
+  "end_minute":600,
+  "start_time":"09:00",
+  "end_time":"10:00",
+  "status":"cancelled",
+  "resource":{
+    "type":"laboratory","id":"1","code":"LAB-001","name":"教学实验室",
+    "location":"实验楼 A 座 201",
+    "laboratory":{"id":"1","code":"LAB-001","name":"教学实验室"}
+  },
+  "cancellation":{
+    "source":"system",
+    "reason":"实验室临时关闭",
+    "cancelled_at":"2030-05-31 10:30:00"
+  }
+}
+```
+
+`resource.type` 为 `laboratory`（整室）或 `equipment`（设备），设备的所属实验室另由 `resource.laboratory` 表示。`status` 为 `confirmed` 或 `cancelled`，不根据当前时间推断使用完成。已确认记录的 `cancellation` 为 `null`；已取消记录包含来源、原因和取消时间，其中来源及时间可为 `null`，原因可为空字符串，表示原记录未填写，不补造处理信息。来源 `user`、`administrator`、`system` 分别对应本人、管理员及系统取消。
+
+列表中仅对已取消且来源为 `system` 的本人记录返回通知：
+
+```json
+{
+  "reservation_id":"42",
+  "resource_name":"教学实验室",
+  "date":"2030-06-01",
+  "start_time":"09:00",
+  "end_time":"10:00",
+  "reason":"实验室临时关闭",
+  "cancelled_at":"2030-05-31 10:30:00"
+}
+```
+
+通知与对应预约在同一次查询中生成，取消时间均按北京时间输出；未记录时为 `null`。接口不返回其他预约人的身份或通知。PB-06 读取已有处理记录，主动取消和故障停用的写入流程分别在 PB-07、PB-20 实现。
 
 ## 管理员实验室范围
 

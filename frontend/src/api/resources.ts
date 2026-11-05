@@ -5,6 +5,8 @@ import type {
   ResourceDetail,
   EquipmentReservationInput,
   EquipmentReservation,
+  MyReservation,
+  MyReservationsResult,
 } from '../types/resources'
 
 async function request<T>(path: string, body?: object): Promise<T> {
@@ -73,6 +75,18 @@ export async function bookEquipment(
     await request<{ reservation: EquipmentReservation }>(
       '/reservations/equipment',
       input,
+    )
+  ).reservation
+}
+
+export function myReservations(): Promise<MyReservationsResult> {
+  return request('/reservations/me')
+}
+
+export async function myReservation(id: string): Promise<MyReservation> {
+  return (
+    await request<{ reservation: MyReservation }>(
+      `/reservations/${encodeURIComponent(id)}`,
     )
   ).reservation
 }
