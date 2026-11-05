@@ -158,7 +158,7 @@ onMounted(async () => {
         </p>
       </section>
       <button :disabled="busy" @click="signOut">退出登录</button>
-      <ResourceCatalog />
+      <ResourceCatalog :can-book-equipment="user.role !== 'administrator'" />
     </template>
     <template v-else>
       <nav aria-label="登录入口">

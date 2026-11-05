@@ -165,11 +165,32 @@ PB-04 从查询列表进入场地或设备详情，展示地点、用途、实�
 
 有效整室预约占用实验室及室内设备，单台设备预约占用该设备并阻止同一时段的整室选择。时段包含开始、不包含结束，相邻时段不冲突；取消预约不再占用。详情只返回占用状态，不返回预约人的信息。
 
-点击一个未来空闲时段可选择 30 分钟，再点击另一格可扩展为连续区间；区间不能跨过占用、未开放、停用或已过期时段。更换日期、资源或刷新时清除选择。当前选择仅保留在页面中，预约提交由 PB-05 实现，提交时须重新校验最新状态、准入和设备资格。
+点击一个未来空闲时段可选择 30 分钟，再点击另一格可扩展为连续区间；区间不能跨过占用、未开放、停用或已过期时段。更换日期、资源或刷新时清除选择。师生可在设备详情中提交所选区间，服务端重新校验最新状态、准入和设备资格。
 
 基础数据由数据库提供：`laboratories.access_requirement` 保存准入说明，`equipment.qualification_requirement` 保存设备或类别资格说明；空白设备资格说明表示无额外要求。`laboratory_openings` 和 `equipment_openings` 按日期记录开放区间，起止分钟均为 30 的倍数，例如 09:00—17:00 为 540—1020。开放安排维护界面在 PB-09 实现。
 
-`reservations` 保存整室或设备的日期、起止分钟、负责人关联和 `confirmed`／`cancelled` 状态。资源目标和负责人关联各选一种：`laboratory_id`／`equipment_id`，以及 `student_id`／`local_account_id`。PB-04 读取其中的有效占用；预约写入与并发确认在 PB-05、PB-14 实现。
+`reservations` 保存整室或设备的日期、起止分钟、负责人关联和 `confirmed`／`cancelled` 状态。资源目标和负责人关联各选一种：`laboratory_id`／`equipment_id`，以及 `student_id`／`local_account_id`。详情读取其中的有效占用；设备预约由 PB-05 写入，整室预约入口在 PB-14 实现。
+
+## 设备预约
+
+PB-05 允许学生和教师在设备详情中选择时段并点击“提交设备预约”。条件满足后自动确认，显示预约编号并刷新占用；管理员使用只读查询入口。预约负责人取自登录会话，客户端不能指定他人代约。
+
+使用前应用最新 `schema.sql`。实验室准入记录位于 `laboratory_admissions`，设备或类别资格位于 `equipment_qualifications`，类别档案位于 `equipment_categories`，设备通过 `category_id` 关联类别。两类授权分别检查，设备资格不能替代实验室准入；学生使用 `student_id`，教师使用 `local_account_id`，数字 ID 相同也不共享权限。
+
+普通设备只要求实验室准入。`qualification_requirement` 有非空文字时，还要求目标设备或其类别的资格授权；撤销授权后不能新增预约。授权维护界面在 PB-10 实现，当前由项目负责人配置数据库。例如，在预建 `teacher01` 并导入演示资源后，为该教师配置基础物理实验室准入：
+
+```sql
+INSERT INTO laboratory_admissions(laboratory_id, local_account_id)
+SELECT l.id, a.id FROM laboratories l CROSS JOIN local_accounts a
+WHERE l.code='DEMO-LAB-A' AND a.account='teacher01' AND a.role='teacher'
+ON CONFLICT DO NOTHING;
+```
+
+学生准入以 `students.campus_id` 找到本地学生记录后写入 `student_id`。单机资格写入 `equipment_qualifications.equipment_id`，类别资格写入 `category_id`，目标和人员关联均各选一种。演示数据不自动授予这些权限。
+
+预约区间必须在未来、同一天内，以 30 分钟为单位，完整覆盖在实验室与设备的开放安排中；可以跨相邻开放记录，但不能跨未开放间隙。关闭实验室、停用设备、整室占用或同台设备占用会阻止提交，同室其他设备的单台预约不阻止当前设备。资格、开放条件或占用改变后，以提交时的事务校验为准。
+
+数据库使用实验室行锁串行处理本室预约写入，预约触发器统一检查整室与设备冲突；相邻区间仍可成功。这一做法适合本项目的本地实验规模。网络中断时页面不自动重试，提示刷新确认状态；明确确认后保留编号，即使后续时段刷新失败也不会显示成预约失败。个人预约查询和取消分别在 PB-06、PB-07 实现。
 
 ## 检查与构建
 
@@ -196,7 +217,7 @@ auth-adapter/.venv/bin/python -m unittest discover -s auth-adapter -p test_servi
 auth-adapter/.venv/bin/python backend/tests/student_auth_integration.py
 ```
 
-集成测试使用临时 PostgreSQL、测试 CAS 和真实 C++ HTTP 路由，覆盖学生身份关联、短信验证、本地密码验证、角色及实验室授权、授权撤销、退出会话失效、账号预建事务回滚及数据库失败。资源测试覆盖跨实验室筛选、空结果、运行状态、使用条件、半小时时段、开放交集、整室与设备双向占用、取消及相邻边界、过去时段、日期校验、数据结构升级及演示数据重复导入。测试不请求校园服务，需要本机 8080 端口空闲，结束后关闭临时服务并清理临时数据库。
+集成测试使用临时 PostgreSQL、测试 CAS 和真实 C++ HTTP 路由，覆盖学生身份关联、短信验证、本地密码验证、角色及实验室授权、授权撤销、退出会话失效、账号预建事务回滚及数据库失败。资源测试覆盖筛选、空结果、使用条件、半小时时段、开放交集、整室与设备双向占用及边界。预约测试覆盖师生身份与授权、单机及类别资格、撤销生效、非法区间、并发同台仅一人成功、相邻区间并发成功、未提交整室事务的等待与冲突，以及失败不写入。测试不请求校园服务，需要本机 8080 端口空闲，结束后关闭临时服务并清理临时数据库。
 
 ## 协作约定
 

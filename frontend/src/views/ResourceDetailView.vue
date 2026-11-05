@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { resourceDetail } from '../api/resources'
+import { bookEquipment, resourceDetail } from '../api/resources'
 import type { Resource, ResourceDetail, ResourceSlot } from '../types/resources'
 import { selectSlot } from './slotSelection'
 import type { SlotRange } from './slotSelection'
 
-const props = defineProps<{ resource: Resource }>()
+const props = defineProps<{ resource: Resource; canBookEquipment: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const detail = ref<ResourceDetail | null>(null)
 const date = ref('')
@@ -13,6 +13,9 @@ const loading = ref(true)
 const errorMessage = ref('')
 const selectionError = ref('')
 const selection = ref<SlotRange | null>(null)
+const submitting = ref(false)
+const bookingError = ref('')
+const bookingSuccess = ref('')
 const labels: Record<ResourceSlot['status'], string> = {
   free: '空闲',
   occupied: '占用',
@@ -59,6 +62,35 @@ function clearSelection() {
   selectionError.value = ''
 }
 
+async function reserve() {
+  if (
+    !detail.value ||
+    !selection.value ||
+    submitting.value ||
+    date.value !== detail.value.date
+  )
+    return
+  submitting.value = true
+  bookingError.value = ''
+  bookingSuccess.value = ''
+  const summary = chosen.value
+  try {
+    const receipt = await bookEquipment({
+      equipment_id: detail.value.resource.id,
+      date: detail.value.date,
+      start_minute: detail.value.slots[selection.value.start].start_minute,
+      end_minute: detail.value.slots[selection.value.end].end_minute,
+    })
+    bookingSuccess.value = `预约已确认，编号 ${receipt.id}：${summary}。`
+  } catch (error) {
+    bookingError.value =
+      error instanceof Error ? error.message : '预约提交失败，请刷新状态。'
+  } finally {
+    await load()
+    submitting.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -66,7 +98,9 @@ onMounted(load)
   <section class="resource-detail" aria-labelledby="resource-detail-heading">
     <header>
       <h3 id="resource-detail-heading">{{ resource.name }} · 详情与时段</h3>
-      <button type="button" @click="emit('close')">关闭详情</button>
+      <button type="button" :disabled="submitting" @click="emit('close')">
+        关闭详情
+      </button>
     </header>
     <form @submit.prevent="load">
       <label for="resource-date">查看日期（北京时间）</label>
@@ -74,13 +108,18 @@ onMounted(load)
         id="resource-date"
         v-model="date"
         type="date"
-        :disabled="loading"
+        :disabled="loading || submitting"
+        @change="clearSelection"
         required
       />
-      <button type="submit" :disabled="loading">
+      <button type="submit" :disabled="loading || submitting">
         {{ loading ? '加载中…' : '查看时段 / 刷新' }}
       </button>
     </form>
+    <p v-if="bookingSuccess" class="success" role="status">
+      {{ bookingSuccess }}
+    </p>
+    <p v-if="bookingError" class="error" role="alert">{{ bookingError }}</p>
     <p v-if="loading" role="status">正在读取使用条件和时段…</p>
     <p v-else-if="errorMessage" class="error" role="alert">
       {{ errorMessage }}
@@ -145,7 +184,7 @@ onMounted(load)
                 selection && index >= selection.start && index <= selection.end,
             },
           ]"
-          :disabled="!slot.selectable"
+          :disabled="!slot.selectable || submitting"
           :aria-pressed="
             Boolean(
               selection && index >= selection.start && index <= selection.end,
@@ -168,8 +207,21 @@ onMounted(load)
         {{ selectionError }}
       </p>
       <p v-if="chosen" role="status">已选：{{ chosen }}；尚未提交预约。</p>
-      <button v-if="selection" type="button" @click="clearSelection">
+      <button
+        v-if="selection"
+        type="button"
+        :disabled="submitting"
+        @click="clearSelection"
+      >
         清除选择
+      </button>
+      <button
+        v-if="selection && resource.type === 'equipment' && canBookEquipment"
+        type="button"
+        :disabled="submitting || date !== detail.date"
+        @click="reserve"
+      >
+        {{ submitting ? '正在提交…' : '提交设备预约' }}
       </button>
       <p class="selection-note">
         时段按当前开放与占用情况显示，实际预约还需核对人员准入、设备资格及最新占用。
@@ -271,6 +323,9 @@ dd {
 }
 .error {
   color: #b91c1c;
+}
+.success {
+  color: #166534;
 }
 @media (max-width: 520px) {
   .resource-detail {

@@ -3,24 +3,37 @@ import type {
   Resource,
   ResourceFilters,
   ResourceDetail,
+  EquipmentReservationInput,
+  EquipmentReservation,
 } from '../types/resources'
 
-async function get<T>(path: string): Promise<T> {
+async function request<T>(path: string, body?: object): Promise<T> {
   let response: Response
   try {
     response = await fetch(`/api${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
       cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
     })
   } catch {
-    throw new Error('暂时无法连接资源服务，请稍后重试。')
+    throw new Error(
+      body === undefined
+        ? '暂时无法连接资源服务，请稍后重试。'
+        : '预约提交结果暂无法确认，请刷新时段确认状态，勿重复提交。',
+    )
   }
   let data
   try {
     data = await response.json()
   } catch {
-    throw new Error('资源服务返回无效响应，请稍后重试。')
+    throw new Error(
+      body === undefined
+        ? '资源服务返回无效响应，请稍后重试。'
+        : '预约响应无效，请刷新时段确认状态，勿重复提交。',
+    )
   }
   if (!response.ok) {
     throw new Error(data.message || '资源查询失败，请稍后重试。')
@@ -29,7 +42,8 @@ async function get<T>(path: string): Promise<T> {
 }
 
 export async function listLaboratories(): Promise<LaboratoryOption[]> {
-  return (await get<{ laboratories: LaboratoryOption[] }>('/labs')).laboratories
+  return (await request<{ laboratories: LaboratoryOption[] }>('/labs'))
+    .laboratories
 }
 
 export async function searchResources(
@@ -39,7 +53,8 @@ export async function searchResources(
   if (filters.laboratoryId) query.set('lab_id', filters.laboratoryId)
   if (filters.name.trim()) query.set('name', filters.name.trim())
   const suffix = query.size ? `?${query}` : ''
-  return (await get<{ resources: Resource[] }>(`/resources${suffix}`)).resources
+  return (await request<{ resources: Resource[] }>(`/resources${suffix}`))
+    .resources
 }
 
 export function resourceDetail(
@@ -48,5 +63,16 @@ export function resourceDetail(
   date = '',
 ): Promise<ResourceDetail> {
   const query = date ? `?${new URLSearchParams({ date })}` : ''
-  return get(`/resources/${type}/${encodeURIComponent(id)}${query}`)
+  return request(`/resources/${type}/${encodeURIComponent(id)}${query}`)
+}
+
+export async function bookEquipment(
+  input: EquipmentReservationInput,
+): Promise<EquipmentReservation> {
+  return (
+    await request<{ reservation: EquipmentReservation }>(
+      '/reservations/equipment',
+      input,
+    )
+  ).reservation
 }

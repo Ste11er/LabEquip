@@ -42,3 +42,15 @@ export interface ResourceDetail {
   timezone: 'Asia/Shanghai'
   slots: ResourceSlot[]
 }
+
+export interface EquipmentReservationInput {
+  equipment_id: string
+  date: string
+  start_minute: number
+  end_minute: number
+}
+
+export interface EquipmentReservation extends EquipmentReservationInput {
+  id: string
+  status: 'confirmed'
+}

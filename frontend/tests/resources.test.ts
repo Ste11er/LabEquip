@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import {
+  bookEquipment,
   listLaboratories,
   resourceDetail,
   searchResources,
@@ -86,4 +87,45 @@ test('missing detail remains an error rather than an empty schedule', async () =
   globalThis.fetch = async () =>
     Response.json({ message: '未找到该资源' }, { status: 404 })
   await assert.rejects(resourceDetail('equipment', '99'), /未找到该资源/)
+})
+
+test('equipment booking sends only the selected resource/date/range and reads the confirmed receipt', async () => {
+  const input = {
+    equipment_id: '7',
+    date: '2030-06-01',
+    start_minute: 540,
+    end_minute: 600,
+  }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/reservations/equipment')
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.deepEqual(JSON.parse(String(init?.body)), input)
+    return Response.json(
+      { reservation: { ...input, id: '42', status: 'confirmed' } },
+      { status: 201 },
+    )
+  }
+  assert.equal((await bookEquipment(input)).id, '42')
+})
+
+test('booking permission/conflict errors stay visible and uncertain network results are not retried', async () => {
+  const input = {
+    equipment_id: '7',
+    date: '2030-06-01',
+    start_minute: 540,
+    end_minute: 600,
+  }
+  for (const status of [403, 409]) {
+    globalThis.fetch = async () =>
+      Response.json({ message: '准入失效或时段被占用' }, { status })
+    await assert.rejects(bookEquipment(input), /准入失效或时段被占用/)
+  }
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    throw new TypeError('connection lost')
+  }
+  await assert.rejects(bookEquipment(input), /结果暂无法确认/)
+  assert.equal(calls, 1)
 })

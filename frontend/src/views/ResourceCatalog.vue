@@ -4,6 +4,8 @@ import { listLaboratories, searchResources } from '../api/resources'
 import type { LaboratoryOption, Resource } from '../types/resources'
 import ResourceDetailView from './ResourceDetailView.vue'
 
+defineProps<{ canBookEquipment: boolean }>()
+
 const laboratories = ref<LaboratoryOption[]>([])
 const resources = ref<Resource[]>([])
 const laboratoryId = ref('')
@@ -151,6 +153,7 @@ onMounted(search)
       v-if="selectedResource"
       :key="`${selectedResource.type}-${selectedResource.id}`"
       :resource="selectedResource"
+      :can-book-equipment="canBookEquipment"
       @close="selectedResource = null"
     />
   </section>

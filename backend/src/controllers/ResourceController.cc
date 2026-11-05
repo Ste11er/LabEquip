@@ -1,10 +1,10 @@
 #include "ResourceController.h"
 #include "services/ResourceAvailability.h"
+#include "lib/Date.h"
 
 #include <drogon/drogon.h>
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 
 namespace lab
 {
@@ -34,18 +34,6 @@ bool loggedIn(const drogon::HttpRequestPtr &request, const Callback &callback)
     return false;
 }
 
-bool validDate(const std::string &date)
-{
-    if (date.empty()) return true;
-    if (date.size() != 10 || date[4] != '-' || date[7] != '-') return false;
-    for (std::size_t i = 0; i < date.size(); ++i)
-        if (i != 4 && i != 7 && !std::isdigit(static_cast<unsigned char>(date[i]))) return false;
-    const auto year = std::stoi(date.substr(0, 4));
-    const auto month = static_cast<unsigned>(std::stoi(date.substr(5, 2)));
-    const auto day = static_cast<unsigned>(std::stoi(date.substr(8, 2)));
-    return year >= 1 && std::chrono::year_month_day{
-        std::chrono::year{year}, std::chrono::month{month}, std::chrono::day{day}}.ok();
-}
 }
 
 void registerResourceController(const drogon::orm::DbClientPtr &database)
@@ -57,7 +45,7 @@ void registerResourceController(const drogon::orm::DbClientPtr &database)
             const auto date = request->getParameter("date");
             if ((type != "laboratory" && type != "equipment") || id.empty() || id.size() > 18 ||
                 !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); }) ||
-                !validDate(date))
+                (!date.empty() && !validDate(date)))
             {
                 error(callback, 400, "资源类型、编号或日期无效，日期请使用 YYYY-MM-DD。");
                 return;
