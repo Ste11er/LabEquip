@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import {
   bookEquipment,
+  cancelReservation,
   myReservations,
   myReservation,
   listLaboratories,
@@ -170,4 +171,37 @@ test('personal record permission, missing-record and database errors do not beco
     await assert.rejects(myReservations(), /本人预约读取失败/)
     await assert.rejects(myReservation('42'), /本人预约读取失败/)
   }
+})
+
+test('cancellation sends only an optional reason and accepts the retained cancellation receipt', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/reservations/42/cancel')
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    assert.deepEqual(JSON.parse(String(init?.body)), { reason: '实验安排调整' })
+    return Response.json({
+      message: '预约已取消',
+      reservation: { id: '42', status: 'cancelled' },
+    })
+  }
+  assert.equal(
+    (await cancelReservation('42', '实验安排调整')).reservation.status,
+    'cancelled',
+  )
+})
+
+test('cancellation failures remain errors and uncertain results are not automatically retried', async () => {
+  for (const status of [401, 403, 404, 409, 503]) {
+    globalThis.fetch = async () =>
+      Response.json({ message: '已登记使用，不能取消' }, { status })
+    await assert.rejects(cancelReservation('42'), /不能取消/)
+  }
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    throw new TypeError('connection lost')
+  }
+  await assert.rejects(cancelReservation('42'), /取消结果暂无法确认/)
+  assert.equal(calls, 1)
 })

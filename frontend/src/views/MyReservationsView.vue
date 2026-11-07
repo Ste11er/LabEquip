@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
-import { myReservation, myReservations } from '../api/resources'
+import {
+  cancelReservation,
+  myReservation,
+  myReservations,
+} from '../api/resources'
 import type { MyReservation, MyReservationsResult } from '../types/resources'
 
 const result = ref<MyReservationsResult | null>(null)
@@ -10,6 +14,12 @@ const detailLoading = ref(false)
 const errorMessage = ref('')
 const detailError = ref('')
 const selected = ref<MyReservation | null>(null)
+const cancelDialog = ref<HTMLDialogElement | null>(null)
+const pendingCancel = ref<MyReservation | null>(null)
+const cancelReason = ref('')
+const cancelError = ref('')
+const cancelling = ref(false)
+const cancellationNotice = ref('')
 const sources = {
   user: '本人取消',
   administrator: '管理员取消',
@@ -46,6 +56,38 @@ async function openReservation(id: string) {
   }
 }
 
+function beginCancel(item: MyReservation) {
+  pendingCancel.value = item
+  cancelReason.value = ''
+  cancelError.value = ''
+  cancellationNotice.value = ''
+  cancelDialog.value?.showModal()
+}
+
+function onCancelDialog(event: Event) {
+  if (cancelling.value) event.preventDefault()
+}
+
+async function submitCancellation() {
+  if (!pendingCancel.value || cancelling.value) return
+  cancelling.value = true
+  cancelError.value = ''
+  const id = pendingCancel.value.id
+  try {
+    const receipt = await cancelReservation(id, cancelReason.value)
+    cancellationNotice.value = `预约 #${receipt.reservation.id}：${receipt.message}`
+    cancelDialog.value?.close()
+  } catch (error) {
+    cancelError.value =
+      error instanceof Error
+        ? error.message
+        : '取消失败，请刷新本人预约确认状态。'
+  } finally {
+    await refresh()
+    cancelling.value = false
+  }
+}
+
 onMounted(refresh)
 </script>
 
@@ -53,10 +95,16 @@ onMounted(refresh)
   <section class="my-reservations" aria-labelledby="my-reservations-heading">
     <header>
       <h2 id="my-reservations-heading">我的预约与处理结果</h2>
-      <button :disabled="loading || detailLoading" @click="refresh">
+      <button
+        :disabled="loading || detailLoading || cancelling"
+        @click="refresh"
+      >
         刷新记录
       </button>
     </header>
+    <p v-if="cancellationNotice" class="success" role="status">
+      {{ cancellationNotice }}
+    </p>
     <p v-if="loading" role="status">正在读取本人预约…</p>
     <p v-else-if="errorMessage" class="error" role="alert">
       {{ errorMessage }}
@@ -130,6 +178,18 @@ onMounted(refresh)
                     · {{ item.resource.code }}</small
                   >
                   <small>{{ item.resource.laboratory.name }}</small>
+                  <button
+                    v-if="item.can_cancel"
+                    class="cancel-link"
+                    :disabled="detailLoading || cancelling"
+                    :aria-label="`取消预约 #${item.id}`"
+                    @click="beginCancel(item)"
+                  >
+                    取消预约
+                  </button>
+                  <small v-else-if="item.status === 'confirmed'">{{
+                    item.cancellation_block_reason
+                  }}</small>
                 </th>
                 <td data-label="预约时间">
                   <div class="cell-content">
@@ -195,6 +255,17 @@ onMounted(refresh)
         }}（北京时间）
       </p>
       <p>状态：{{ selected.status === 'cancelled' ? '已取消' : '已确认' }}</p>
+      <button
+        v-if="selected.can_cancel"
+        class="cancel-link"
+        :disabled="cancelling"
+        @click="beginCancel(selected)"
+      >
+        取消这项预约
+      </button>
+      <p v-else-if="selected.status === 'confirmed'" class="muted">
+        {{ selected.cancellation_block_reason }}
+      </p>
       <template v-if="selected.cancellation">
         <p>
           取消来源：{{
@@ -212,5 +283,50 @@ onMounted(refresh)
       </template>
       <button @click="selected = null">收起详情</button>
     </section>
+    <dialog
+      ref="cancelDialog"
+      class="cancel-dialog"
+      aria-labelledby="cancel-dialog-heading"
+      @cancel="onCancelDialog"
+      @close="pendingCancel = null"
+    >
+      <form v-if="pendingCancel" @submit.prevent="submitCancellation">
+        <h3 id="cancel-dialog-heading">取消预约 #{{ pendingCancel.id }}？</h3>
+        <p>
+          <strong>{{ pendingCancel.resource.name }}</strong
+          ><br />{{ pendingCancel.date }} {{ pendingCancel.start_time }}—{{
+            pendingCancel.end_time
+          }}（北京时间）
+        </p>
+        <p class="muted">
+          {{
+            pendingCancel.resource.type === 'laboratory'
+              ? '取消后将释放整间实验室及室内设备的预约占用。'
+              : '取消后将释放这台设备的预约占用。'
+          }}预约和取消记录仍会保留。
+        </p>
+        <label for="cancel-reason">取消原因（选填）</label>
+        <textarea
+          id="cancel-reason"
+          v-model="cancelReason"
+          :disabled="cancelling"
+          rows="3"
+          placeholder="例如：实验安排调整"
+          autofocus
+        ></textarea>
+        <p v-if="cancelError" class="error" role="alert">{{ cancelError }}</p>
+        <div class="cancel-actions">
+          <button
+            type="button"
+            :disabled="cancelling"
+            @click="cancelDialog?.close()"
+          >
+            保留预约</button
+          ><button class="danger-button" type="submit" :disabled="cancelling">
+            {{ cancelling ? '正在取消…' : '确认取消' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
   </section>
 </template>

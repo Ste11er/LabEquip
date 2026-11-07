@@ -90,6 +90,27 @@ ALTER TABLE reservations
     ADD COLUMN IF NOT EXISTS cancellation_reason TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
 
+CREATE TABLE IF NOT EXISTS usage_records (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    reservation_id BIGINT NOT NULL UNIQUE REFERENCES reservations(id),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION guard_usage_reservation() RETURNS trigger
+LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    PERFORM id FROM reservations WHERE id=NEW.reservation_id AND status='confirmed' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='已取消或不存在的预约不能登记使用。';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER usage_reservation_guard
+BEFORE INSERT OR UPDATE OF reservation_id ON usage_records
+FOR EACH ROW EXECUTE FUNCTION guard_usage_reservation();
+
 CREATE TABLE IF NOT EXISTS equipment_categories (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     code TEXT NOT NULL UNIQUE,
@@ -121,7 +142,12 @@ LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     target_lab BIGINT;
 BEGIN
-    IF NEW.status <> 'confirmed' THEN RETURN NEW; END IF;
+    IF NEW.status <> 'confirmed' THEN
+        IF EXISTS (SELECT 1 FROM usage_records WHERE reservation_id=NEW.id) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='已登记使用的预约不能取消。';
+        END IF;
+        RETURN NEW;
+    END IF;
     target_lab := NEW.laboratory_id;
     IF target_lab IS NULL THEN
         SELECT laboratory_id INTO target_lab FROM equipment WHERE id=NEW.equipment_id;
@@ -220,5 +246,57 @@ BEGIN
     RETURN QUERY SELECT 201, '预约已确认。', created_id;
 EXCEPTION WHEN exclusion_violation THEN
     RETURN QUERY SELECT 409, '预约时段已被占用，请刷新后重新选择。', NULL::BIGINT;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION cancel_reservation(
+    p_reservation BIGINT, p_role TEXT, p_user BIGINT, p_reason TEXT
+) RETURNS TABLE(http_status INTEGER, message TEXT)
+LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    target_lab BIGINT;
+    booking reservations%ROWTYPE;
+BEGIN
+    SELECT COALESCE(b.laboratory_id,e.laboratory_id) INTO target_lab
+    FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
+    WHERE b.id=p_reservation AND
+          ((p_role='student' AND b.student_id=p_user) OR
+           (p_role='teacher' AND b.local_account_id=p_user));
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 404, '未找到本人的该预约记录。'; RETURN;
+    END IF;
+    -- Follow the same lock order as booking, then lock the individual reservation.
+    PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
+    SELECT * INTO booking FROM reservations b
+    WHERE b.id=p_reservation AND
+          ((p_role='student' AND b.student_id=p_user) OR
+           (p_role='teacher' AND b.local_account_id=p_user)) FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 404, '未找到本人的该预约记录。'; RETURN;
+    END IF;
+    IF p_role='student' THEN
+        PERFORM id FROM students WHERE id=p_user FOR SHARE;
+    ELSIF p_role='teacher' THEN
+        PERFORM id FROM local_accounts WHERE id=p_user AND role='teacher' FOR SHARE;
+    ELSE
+        RETURN QUERY SELECT 403, '仅学生和教师可以取消本人预约。'; RETURN;
+    END IF;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 403, '当前身份已失效，请重新登录。'; RETURN;
+    END IF;
+    IF booking.status='cancelled' THEN
+        RETURN QUERY SELECT 200, '该预约已取消，无需重复操作。'; RETURN;
+    END IF;
+    IF (booking.booking_date+booking.start_minute*interval '1 minute')
+       AT TIME ZONE 'Asia/Shanghai' <= clock_timestamp() THEN
+        RETURN QUERY SELECT 409, '已到预约开始时间，不能取消。'; RETURN;
+    END IF;
+    IF EXISTS (SELECT 1 FROM usage_records WHERE reservation_id=booking.id) THEN
+        RETURN QUERY SELECT 409, '已登记使用的预约不能取消。'; RETURN;
+    END IF;
+    UPDATE reservations SET status='cancelled', cancellation_source='user',
+        cancellation_reason=COALESCE(NULLIF(btrim(p_reason),''),'本人取消预约'),
+        cancelled_at=clock_timestamp() WHERE id=booking.id;
+    RETURN QUERY SELECT 200, '预约已取消，相关占用已释放。';
 END;
 $$;

@@ -63,6 +63,8 @@ export interface MyReservation {
   start_time: string
   end_time: string
   status: 'confirmed' | 'cancelled'
+  can_cancel: boolean
+  cancellation_block_reason: string
   resource: {
     type: 'laboratory' | 'equipment'
     id: string
@@ -92,4 +94,9 @@ export interface MyReservationsResult {
   timezone: 'Asia/Shanghai'
   reservations: MyReservation[]
   notifications: CancellationNotification[]
+}
+
+export interface CancellationResult {
+  message: string
+  reservation: { id: string; status: 'cancelled' }
 }

@@ -7,9 +7,14 @@ import type {
   EquipmentReservation,
   MyReservation,
   MyReservationsResult,
+  CancellationResult,
 } from '../types/resources'
 
-async function request<T>(path: string, body?: object): Promise<T> {
+async function request<T>(
+  path: string,
+  body?: object,
+  operation: 'booking' | 'cancellation' = 'booking',
+): Promise<T> {
   let response: Response
   try {
     response = await fetch(`/api${path}`, {
@@ -24,7 +29,9 @@ async function request<T>(path: string, body?: object): Promise<T> {
     throw new Error(
       body === undefined
         ? '暂时无法连接资源服务，请稍后重试。'
-        : '预约提交结果暂无法确认，请刷新时段确认状态，勿重复提交。',
+        : operation === 'cancellation'
+          ? '取消结果暂无法确认，请刷新本人预约确认状态，勿重复操作。'
+          : '预约提交结果暂无法确认，请刷新时段确认状态，勿重复提交。',
     )
   }
   let data
@@ -34,7 +41,9 @@ async function request<T>(path: string, body?: object): Promise<T> {
     throw new Error(
       body === undefined
         ? '资源服务返回无效响应，请稍后重试。'
-        : '预约响应无效，请刷新时段确认状态，勿重复提交。',
+        : operation === 'cancellation'
+          ? '取消响应无效，请刷新本人预约确认状态，勿重复操作。'
+          : '预约响应无效，请刷新时段确认状态，勿重复提交。',
     )
   }
   if (!response.ok) {
@@ -89,4 +98,15 @@ export async function myReservation(id: string): Promise<MyReservation> {
       `/reservations/${encodeURIComponent(id)}`,
     )
   ).reservation
+}
+
+export function cancelReservation(
+  id: string,
+  reason = '',
+): Promise<CancellationResult> {
+  return request(
+    `/reservations/${encodeURIComponent(id)}/cancel`,
+    { reason },
+    'cancellation',
+  )
 }
