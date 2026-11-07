@@ -1422,3 +1422,27 @@ small {
     padding: 14px;
   }
 }
+
+.opening-window {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+}
+.opening-window > label {
+  flex: 1;
+  min-width: 100px;
+}
+.archive-form select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media (max-width: 640px) {
+  .archive-page > .feed-tabs button {
+    padding: 14px 4px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+}

@@ -53,3 +53,28 @@ test('invalid response does not report a successful save', async () => {
   globalThis.fetch = async () => new Response('gateway failed')
   await assert.rejects(saveArchive('1', 'equipment', {}), /响应无效/)
 })
+
+test('condition endpoints preserve target, role namespace and affected reservations', async () => {
+  const { loadConditions, saveConditions } =
+    await import('../src/api/archives.ts')
+  const calls: [unknown, RequestInit | undefined][] = []
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init])
+    return Response.json({
+      message: '使用条件已保存。',
+      cancelled_reservation_ids: ['31'],
+    })
+  }
+  await loadConditions('9')
+  const body = {
+    type: 'qualification',
+    equipment_id: '5',
+    person: { role: 'student', id: '1' },
+    grant: false,
+  }
+  const receipt = await saveConditions('9', 'permission', body)
+  assert.equal(calls[0][0], '/api/admin/labs/9/conditions')
+  assert.equal(calls[1][0], '/api/admin/labs/9/conditions/permission')
+  assert.deepEqual(JSON.parse(String(calls[1][1]?.body)), body)
+  assert.deepEqual(receipt.cancelled_reservation_ids, ['31'])
+})

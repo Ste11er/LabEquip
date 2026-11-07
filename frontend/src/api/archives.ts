@@ -3,11 +3,12 @@ async function request<T>(
   labId: string,
   action = '',
   body?: object,
+  section: 'archives' | 'conditions' = 'archives',
 ): Promise<T> {
   let response: Response
   try {
     response = await fetch(
-      `/api/admin/labs/${encodeURIComponent(labId)}/archives${action ? '/' + action : ''}`,
+      `/api/admin/labs/${encodeURIComponent(labId)}/${section}${action ? '/' + action : ''}`,
       {
         method: body === undefined ? 'GET' : 'POST',
         credentials: 'same-origin',
@@ -43,4 +44,17 @@ export function saveArchive(
   body: object,
 ): Promise<{ message: string }> {
   return request(labId, action, body)
+}
+
+export function loadConditions(
+  labId: string,
+): Promise<import('../types/conditions').ResourceConditions> {
+  return request(labId, '', undefined, 'conditions')
+}
+export function saveConditions(
+  labId: string,
+  action: 'opening' | 'permission' | 'category' | 'requirement',
+  body: object,
+): Promise<{ message: string; cancelled_reservation_ids: string[] }> {
+  return request(labId, action, body, 'conditions')
 }

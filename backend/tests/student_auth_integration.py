@@ -25,6 +25,7 @@ from equipment_reservations import check_equipment_reservations
 from my_reservations import check_my_reservations
 from reservation_cancellations import check_cancellations
 from resource_archives import check_archives
+from resource_conditions import check_conditions
 
 
 class Browser:
@@ -208,6 +209,7 @@ def run():
                 check_my_reservations(student_browser, psql)
                 check_cancellations(student_browser, psql)
                 check_archives(student_browser, psql)
+                check_conditions(student_browser, psql)
 
                 subprocess.run(psql + ["-c", "DROP TABLE resource_archive_history; DROP TABLE usage_records"], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(psql + ["-c", "DROP TABLE laboratory_admissions; DROP TABLE equipment_qualifications"], check=True, stdout=subprocess.DEVNULL)

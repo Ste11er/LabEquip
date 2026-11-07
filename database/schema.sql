@@ -406,3 +406,142 @@ EXCEPTION
     WHEN check_violation OR foreign_key_violation OR invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range THEN
         RETURN jsonb_build_object('http_status',400,'message','请完整填写档案，检查日期、编号及关联人员。');
 END; $$;
+
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]';
+
+CREATE OR REPLACE FUNCTION has_laboratory_admission(lab BIGINT, person JSONB)
+RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+    SELECT EXISTS(SELECT 1 FROM laboratory_admissions a WHERE a.laboratory_id=lab AND
+        ((person->>'role'='student' AND a.student_id::TEXT=person->>'id' AND EXISTS(SELECT 1 FROM students s WHERE s.id=a.student_id)) OR
+         (person->>'role'='teacher' AND a.local_account_id::TEXT=person->>'id' AND EXISTS(SELECT 1 FROM local_accounts u WHERE u.id=a.local_account_id AND u.role='teacher'))));
+$$;
+
+CREATE OR REPLACE FUNCTION resource_conditions(actor BIGINT, lab BIGINT, operation TEXT, data JSONB)
+RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE target BIGINT; category BIGINT; day DATE; person JSONB; person_id BIGINT; person_role TEXT;
+    grant_permission BOOLEAN; booking RECORD; related_lab BIGINT; cancelled JSONB:='[]'; result JSONB;
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM administrator_labs m JOIN local_accounts a ON a.id=m.account_id
+        WHERE m.lab_id=lab AND a.id=actor AND a.role='administrator') THEN
+        RETURN jsonb_build_object('http_status',403,'message','无该实验室管理权限。');
+    END IF;
+    IF operation IN ('opening','permission','category') THEN
+        target:=NULLIF(data->>'equipment_id','')::BIGINT;
+        category:=NULLIF(data->>'category_id','')::BIGINT;
+    END IF;
+    -- Category grants cover every device in that category, so lock and authorize every affected lab.
+    FOR related_lab IN SELECT l.id FROM laboratories l WHERE l.id=lab OR
+        (operation='permission' AND category IS NOT NULL AND EXISTS(SELECT 1 FROM equipment e WHERE e.laboratory_id=l.id AND e.category_id=category)) ORDER BY l.id FOR UPDATE LOOP
+        PERFORM m.lab_id FROM administrator_labs m JOIN local_accounts a ON a.id=m.account_id
+        WHERE m.lab_id=related_lab AND a.id=actor AND a.role='administrator' FOR SHARE OF m,a;
+        IF NOT FOUND THEN RETURN jsonb_build_object('http_status',403,'message','类别涉及未授权实验室，请由共同管理员维护，或改为单台设备授权。'); END IF;
+    END LOOP;
+    IF target IS NOT NULL AND NOT EXISTS(SELECT 1 FROM equipment WHERE id=target AND laboratory_id=lab) THEN
+        RETURN jsonb_build_object('http_status',404,'message','未找到本实验室设备。');
+    END IF;
+    IF operation='overview' THEN
+        SELECT jsonb_build_object(
+            'access_requirement',l.access_requirement,
+            'equipment',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id::TEXT,'code',e.code,'name',e.name,'category_id',e.category_id::TEXT,'qualification_requirement',e.qualification_requirement) ORDER BY e.code) FROM equipment e WHERE e.laboratory_id=lab),'[]'),
+            'categories',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',c.id::TEXT,'code',c.code,'name',c.name) ORDER BY c.code) FROM equipment_categories c),'[]'),
+            'people',COALESCE((SELECT jsonb_agg(p ORDER BY p.role,p.account) FROM (
+                SELECT id::TEXT AS id,name,campus_id AS account,'student' AS role FROM students
+                UNION ALL SELECT id::TEXT,name,account,role FROM local_accounts WHERE role='teacher') p),'[]'),
+            'openings',COALESCE((SELECT jsonb_agg(o ORDER BY o.opening_date,o.resource_type,o.resource_id,o.start_minute) FROM (
+                SELECT 'laboratory' AS resource_type,laboratory_id::TEXT AS resource_id,opening_date,start_minute,end_minute FROM laboratory_openings WHERE laboratory_id=lab
+                UNION ALL SELECT 'equipment',o.equipment_id::TEXT,o.opening_date,o.start_minute,o.end_minute FROM equipment_openings o JOIN equipment e ON e.id=o.equipment_id WHERE e.laboratory_id=lab) o),'[]'),
+            'permissions',COALESCE((SELECT jsonb_agg(p) FROM (
+                SELECT 'admission' AS type,NULL::TEXT AS equipment_id,NULL::TEXT AS category_id,CASE WHEN student_id IS NULL THEN 'teacher' ELSE 'student' END AS role,COALESCE(student_id,local_account_id)::TEXT AS person_id FROM laboratory_admissions WHERE laboratory_id=lab
+                UNION ALL SELECT 'qualification',q.equipment_id::TEXT,q.category_id::TEXT,CASE WHEN q.student_id IS NULL THEN 'teacher' ELSE 'student' END,COALESCE(q.student_id,q.local_account_id)::TEXT FROM equipment_qualifications q WHERE q.equipment_id IN(SELECT id FROM equipment WHERE laboratory_id=lab) OR q.category_id IN(SELECT category_id FROM equipment WHERE laboratory_id=lab)) p),'[]'))
+            INTO result FROM laboratories l WHERE l.id=lab;
+        RETURN result||jsonb_build_object('http_status',200);
+    ELSIF operation='opening' THEN
+        day:=(data->>'date')::DATE;
+        IF day IS NULL OR jsonb_typeof(data->'windows') IS DISTINCT FROM 'array' THEN RAISE check_violation; END IF;
+        IF EXISTS(SELECT 1 FROM jsonb_array_elements(data->'windows') w WHERE jsonb_typeof(w->'start_minute') IS DISTINCT FROM 'number' OR jsonb_typeof(w->'end_minute') IS DISTINCT FROM 'number') THEN RAISE check_violation; END IF;
+        IF target IS NULL THEN
+            DELETE FROM laboratory_openings WHERE laboratory_id=lab AND opening_date=day;
+            INSERT INTO laboratory_openings SELECT lab,day,(w->>'start_minute')::INT,(w->>'end_minute')::INT FROM jsonb_array_elements(data->'windows') w;
+        ELSE
+            DELETE FROM equipment_openings WHERE equipment_id=target AND opening_date=day;
+            INSERT INTO equipment_openings SELECT target,day,(w->>'start_minute')::INT,(w->>'end_minute')::INT FROM jsonb_array_elements(data->'windows') w;
+        END IF;
+        IF EXISTS(SELECT 1 FROM equipment_openings o JOIN equipment e ON e.id=o.equipment_id CROSS JOIN LATERAL generate_series(o.start_minute,o.end_minute-30,30) m
+            WHERE e.laboratory_id=lab AND o.opening_date=day AND NOT EXISTS(SELECT 1 FROM laboratory_openings l WHERE l.laboratory_id=lab AND l.opening_date=day AND l.start_minute<=m AND l.end_minute>=m+30)) THEN
+            RAISE EXCEPTION '设备开放安排必须在实验室开放时间内，请先调整设备安排。';
+        END IF;
+        IF EXISTS(SELECT 1 FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id CROSS JOIN LATERAL generate_series(b.start_minute,b.end_minute-30,30) m
+            WHERE b.status='confirmed' AND COALESCE(b.laboratory_id,e.laboratory_id)=lab AND b.booking_date=day
+            AND (b.booking_date+b.end_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'>clock_timestamp()
+            AND (NOT EXISTS(SELECT 1 FROM laboratory_openings o WHERE o.laboratory_id=lab AND o.opening_date=day AND o.start_minute<=m AND o.end_minute>=m+30)
+                OR (b.equipment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM equipment_openings o WHERE o.equipment_id=b.equipment_id AND o.opening_date=day AND o.start_minute<=m AND o.end_minute>=m+30)))) THEN
+            RAISE EXCEPTION '开放调整会影响有效预约，请保留其完整时段。';
+        END IF;
+    ELSIF operation='requirement' THEN
+        IF jsonb_typeof(data->'access_requirement') IS DISTINCT FROM 'string' THEN RAISE check_violation; END IF;
+        IF EXISTS(SELECT 1 FROM laboratories WHERE id=lab AND access_requirement IS DISTINCT FROM btrim(data->>'access_requirement')) AND EXISTS(
+            SELECT 1 FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id WHERE COALESCE(b.laboratory_id,e.laboratory_id)=lab AND b.status='confirmed'
+            AND (b.booking_date+b.end_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'>clock_timestamp()) THEN RAISE EXCEPTION '存在有效预约，暂不能直接修改实验室准入说明。'; END IF;
+        UPDATE laboratories SET access_requirement=btrim(data->>'access_requirement') WHERE id=lab;
+    ELSIF operation='category' THEN
+        IF target IS NULL THEN RAISE check_violation; END IF;
+        IF category IS NULL THEN
+            IF jsonb_typeof(data->'code') IS DISTINCT FROM 'string' OR btrim(data->>'code')='' OR jsonb_typeof(data->'name') IS DISTINCT FROM 'string' OR btrim(data->>'name')='' THEN RAISE check_violation; END IF;
+            INSERT INTO equipment_categories(code,name) VALUES(btrim(data->>'code'),btrim(data->>'name')) RETURNING id INTO category;
+        ELSIF NOT EXISTS(SELECT 1 FROM equipment_categories WHERE id=category) THEN RAISE check_violation; END IF;
+        IF EXISTS(SELECT 1 FROM equipment WHERE id=target AND category_id IS DISTINCT FROM category) AND EXISTS(
+            SELECT 1 FROM reservations WHERE status='confirmed' AND (equipment_id=target OR laboratory_id=lab)
+            AND (booking_date+end_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'>clock_timestamp()) THEN RAISE EXCEPTION '存在有效预约，暂不能修改设备类别。'; END IF;
+        UPDATE equipment SET category_id=category WHERE id=target;
+    ELSIF operation='permission' THEN
+        person:=data->'person'; person_id:=(person->>'id')::BIGINT; person_role:=person->>'role';
+        IF jsonb_typeof(person->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(data->'grant') IS DISTINCT FROM 'boolean' THEN RAISE check_violation; END IF;
+        grant_permission:=(data->>'grant')::BOOLEAN;
+        IF person_role='student' THEN PERFORM id FROM students WHERE id=person_id FOR SHARE;
+        ELSIF person_role='teacher' THEN PERFORM id FROM local_accounts WHERE id=person_id AND role='teacher' FOR SHARE;
+        ELSE RAISE check_violation; END IF;
+        IF NOT FOUND THEN RAISE check_violation; END IF;
+        IF data->>'type'='admission' THEN
+            IF target IS NOT NULL OR category IS NOT NULL THEN RAISE check_violation; END IF;
+            IF grant_permission THEN
+                INSERT INTO laboratory_admissions(laboratory_id,student_id,local_account_id) VALUES(lab,CASE WHEN person_role='student' THEN person_id END,CASE WHEN person_role='teacher' THEN person_id END) ON CONFLICT DO NOTHING;
+            ELSE
+                DELETE FROM laboratory_admissions WHERE laboratory_id=lab AND ((person_role='student' AND student_id=person_id) OR (person_role='teacher' AND local_account_id=person_id));
+            END IF;
+        ELSIF data->>'type'='qualification' THEN
+            IF num_nonnulls(target,category)<>1 THEN RAISE check_violation; END IF;
+            IF category IS NOT NULL AND NOT EXISTS(SELECT 1 FROM equipment WHERE laboratory_id=lab AND category_id=category) THEN RAISE check_violation; END IF;
+            IF grant_permission THEN
+                INSERT INTO equipment_qualifications(equipment_id,category_id,student_id,local_account_id) VALUES(target,category,CASE WHEN person_role='student' THEN person_id END,CASE WHEN person_role='teacher' THEN person_id END) ON CONFLICT DO NOTHING;
+            ELSE
+                DELETE FROM equipment_qualifications q WHERE (q.equipment_id=target OR q.category_id=category) AND ((person_role='student' AND q.student_id=person_id) OR (person_role='teacher' AND q.local_account_id=person_id));
+            END IF;
+        ELSE RAISE check_violation; END IF;
+        IF NOT grant_permission THEN
+            FOR booking IN SELECT b.*,COALESCE(b.laboratory_id,e.laboratory_id) AS lab_id,e.category_id,e.qualification_requirement FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
+                WHERE b.status='confirmed' AND (COALESCE(b.laboratory_id,e.laboratory_id)=lab OR (category IS NOT NULL AND e.category_id=category))
+                AND (b.booking_date+b.start_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'>clock_timestamp()
+                AND (
+                    (data->>'type'='admission' AND (((person_role='student' AND b.student_id=person_id) OR (person_role='teacher' AND b.local_account_id=person_id))
+                        OR b.participants @> jsonb_build_array(jsonb_build_object('role',person_role,'id',person_id::TEXT))))
+                    OR (data->>'type'='qualification' AND ((person_role='student' AND b.student_id=person_id) OR (person_role='teacher' AND b.local_account_id=person_id))
+                        AND (b.equipment_id=target OR (category IS NOT NULL AND e.category_id=category)))
+                ) AND NOT EXISTS(SELECT 1 FROM usage_records u WHERE u.reservation_id=b.id) ORDER BY b.id FOR UPDATE OF b LOOP
+                IF EXISTS(SELECT 1 FROM usage_records WHERE reservation_id=booking.id) THEN CONTINUE; END IF;
+                IF NOT has_laboratory_admission(booking.lab_id,jsonb_build_object('role',CASE WHEN booking.student_id IS NULL THEN 'teacher' ELSE 'student' END,'id',COALESCE(booking.student_id,booking.local_account_id)::TEXT)) OR
+                    EXISTS(SELECT 1 FROM jsonb_array_elements(booking.participants) p WHERE NOT has_laboratory_admission(booking.lab_id,p)) OR
+                    (booking.equipment_id IS NOT NULL AND btrim(booking.qualification_requirement)<>'' AND NOT EXISTS(SELECT 1 FROM equipment_qualifications q WHERE (q.equipment_id=booking.equipment_id OR q.category_id=booking.category_id) AND (q.student_id=booking.student_id OR q.local_account_id=booking.local_account_id))) THEN
+                    UPDATE reservations SET status='cancelled',cancellation_source='system',cancellation_reason='使用权限已撤销，预约条件不再满足',cancelled_at=clock_timestamp() WHERE id=booking.id;
+                    cancelled:=cancelled||jsonb_build_array(booking.id::TEXT);
+                END IF;
+            END LOOP;
+        END IF;
+    ELSE RETURN jsonb_build_object('http_status',400,'message','未知使用条件操作。');
+    END IF;
+    RETURN jsonb_build_object('http_status',200,'message','使用条件已保存。','cancelled_reservation_ids',cancelled);
+EXCEPTION
+    WHEN raise_exception THEN RETURN jsonb_build_object('http_status',409,'message',SQLERRM);
+    WHEN unique_violation THEN RETURN jsonb_build_object('http_status',409,'message','类别编号或开放区间重复。');
+    WHEN check_violation OR foreign_key_violation OR invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range OR not_null_violation OR invalid_parameter_value THEN
+        RETURN jsonb_build_object('http_status',400,'message','请检查人员、资源、日期及半小时时段。');
+END; $$;

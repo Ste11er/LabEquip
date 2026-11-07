@@ -1,0 +1,35 @@
+export interface ConditionEquipment {
+  id: string
+  code: string
+  name: string
+  category_id: string | null
+  qualification_requirement: string
+}
+export interface ResourcePerson {
+  id: string
+  name: string
+  account: string
+  role: 'student' | 'teacher'
+}
+export interface ResourcePermission {
+  type: 'admission' | 'qualification'
+  equipment_id: string | null
+  category_id: string | null
+  role: ResourcePerson['role']
+  person_id: string
+}
+export interface ResourceOpening {
+  resource_type: 'laboratory' | 'equipment'
+  resource_id: string
+  opening_date: string
+  start_minute: number
+  end_minute: number
+}
+export interface ResourceConditions {
+  access_requirement: string
+  equipment: ConditionEquipment[]
+  categories: { id: string; code: string; name: string }[]
+  people: ResourcePerson[]
+  openings: ResourceOpening[]
+  permissions: ResourcePermission[]
+}

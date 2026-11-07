@@ -236,3 +236,33 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 `history` 按编号倒序返回，每项包含 `id`、`action`（`laboratory`／`equipment`／`managers`）、`before_data`、`after_data`、`actor_name` 和 `recorded_at`。档案快照保留当次完整资料，新增设备的 `before_data` 为 `null`；管理员关系快照为账号 ID 数组。时间格式为 YYYY-MM-DD HH:MM:SS，按北京时间输出。
 
 资源详情接口的 `resource` 另包含 `responsible_person`、`model`、`purchased_on` 和 `accepted_on`。旧档案未填字段显示空值或空字符串；实验室的设备专用字段为空。设备编辑保留原 ID 及预约关联，历史由 `resource_archive_history` 保存。
+
+## 开放安排与使用权限（PB-03）
+
+接口与档案管理共用管理员会话，每次在数据库重新检查角色及管理关系。未登录为 401，无权限为 403，资源不属于当前实验室为 404；参数无效为 400，冲突或影响有效预约为 409，数据库失败为 503。响应不缓存，保存不自动重试。
+
+| 方法与路径 | 请求／响应 |
+| --- | --- |
+| `GET /api/admin/labs/{id}/conditions` | 返回 `access_requirement`、`equipment`、`categories`、`people`、`openings`、`permissions` |
+| `POST /api/admin/labs/{id}/conditions/opening` | `{"equipment_id":"","date":"2030-06-01","windows":[{"start_minute":540,"end_minute":1020}]}`；设备 ID 为空时维护实验室，否则维护该设备 |
+| `POST /api/admin/labs/{id}/conditions/permission` | `{"person":{"role":"student","id":"1"},"type":"admission","grant":true}`；`grant:false` 撤销，人员角色仅可为学生或教师 |
+| 同上，单台资格 | `{"person":{"role":"teacher","id":"1"},"type":"qualification","equipment_id":"5","grant":true}` |
+| 同上，类别资格 | 使用 `category_id` 代替 `equipment_id`，两者只能提供一种 |
+| `POST /api/admin/labs/{id}/conditions/category` | `{"equipment_id":"5","code":"SCOPE","name":"示波器"}` 新建类别并归类；或 `{"equipment_id":"5","category_id":"2"}` 归入已有类别 |
+| `POST /api/admin/labs/{id}/conditions/requirement` | `{"access_requirement":"完成安全培训并取得准入"}`，更新实验室准入说明 |
+
+`openings` 每项包含 `resource_type`、`resource_id`、`opening_date`、`start_minute` 和 `end_minute`。保存替换目标资源当天的全部区间，`windows:[]` 清空当天安排。日期采用有效 YYYY-MM-DD，区间满足 `0 ≤ start < end ≤ 1440`，起止均为 30 的倍数。设备开放须被实验室开放覆盖，现有有效预约的区间仍须完整开放；失败整笔回滚。
+
+`people` 仅包含已登记学生和教师的 `id`、`role`、`account`、`name`。学生与教师 ID 各自独立。`permissions` 每项包含 `type`、`role`、`person_id`、`equipment_id`、`category_id`，准入记录的设备／类别字段为空；资格只关联单台设备或类别。资格不能替代实验室准入，负责人权限不转授参与者。
+
+类别授权是全局类别范围，要求管理员能管理全部相关实验室；若不满足，返回 403 且不更改授权。类别编号唯一，设备有尚未结束的有效整室或单台预约时不能改类；实验室准入说明变更同样保护有效预约。
+
+所有成功保存返回：
+
+```json
+{"message":"使用条件已保存。","cancelled_reservation_ids":["42"]}
+```
+
+没有取消预约时列表为空。重复授予或撤销可成功。撤销会核对受影响的未开始且未登记使用的预约；满足其他有效资格的保留，其余写入 `status=cancelled`、`cancellation_source=system`、原因及北京时间，并释放占用。本人预约接口据同一记录显示系统取消通知；已开始或已登记使用的记录保留。整室参与者在 `reservations.participants` 中按 `{"role":"student或teacher","id":"人员ID"}` 登记，撤销其准入时同样核对整室预约。
+
+开放、权限及类别修改使用与预约一致的实验室锁；跨实验室类别操作按实验室 ID 顺序锁定相关范围。权限变化与取消一并提交，等待中的新预约重新检查已提交的当前条件。

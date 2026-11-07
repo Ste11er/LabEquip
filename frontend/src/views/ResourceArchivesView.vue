@@ -8,12 +8,16 @@ import type {
   EquipmentArchive,
 } from '../types/archives'
 import type { ManagedLab } from '../types/auth'
+import ResourceConditionsView from './ResourceConditionsView.vue'
 
 const props = defineProps<{ laboratories: ManagedLab[]; accountId: string }>()
 const emit = defineEmits<{ updated: [] }>()
 const labId = ref('')
 const data = ref<Archives | null>(null)
-const tab = ref<'laboratory' | 'equipment' | 'history'>('laboratory')
+const tab = ref<'laboratory' | 'equipment' | 'conditions' | 'history'>(
+  'laboratory',
+)
+const conditionsBusy = ref(false)
 const busy = ref(false)
 const errorMessage = ref('')
 const notice = ref('')
@@ -169,7 +173,11 @@ onMounted(() => {
     <p>维护资源资料、责任人员及设备验收入库记录。</p>
     <label
       >管理实验室
-      <select v-model="labId" :disabled="busy" @change="switchLab">
+      <select
+        v-model="labId"
+        :disabled="busy || conditionsBusy"
+        @change="switchLab"
+      >
         <option value="" disabled>请选择实验室</option>
         <option v-for="lab in laboratories" :key="lab.id" :value="lab.id">
           {{ lab.name }} · {{ lab.code }}
@@ -179,7 +187,9 @@ onMounted(() => {
     <p v-if="laboratories.length === 0" role="status">
       尚未分配管理实验室，请联系项目负责人配置。
     </p>
-    <button v-if="labId" :disabled="busy" @click="refresh">刷新档案</button>
+    <button v-if="labId" :disabled="busy || conditionsBusy" @click="refresh">
+      刷新档案
+    </button>
     <p v-if="busy" role="status">正在处理档案…</p>
     <p v-if="notice" class="success" role="status">{{ notice }}</p>
     <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
@@ -187,21 +197,28 @@ onMounted(() => {
       <nav class="feed-tabs" aria-label="档案栏目">
         <button
           :aria-pressed="tab === 'laboratory'"
-          :disabled="busy"
+          :disabled="busy || conditionsBusy"
           @click="tab = 'laboratory'"
         >
           实验室档案
         </button>
         <button
           :aria-pressed="tab === 'equipment'"
-          :disabled="busy"
+          :disabled="busy || conditionsBusy"
           @click="tab = 'equipment'"
         >
           设备台账
         </button>
         <button
+          :aria-pressed="tab === 'conditions'"
+          :disabled="busy || conditionsBusy"
+          @click="tab = 'conditions'"
+        >
+          开放与权限
+        </button>
+        <button
           :aria-pressed="tab === 'history'"
-          :disabled="busy"
+          :disabled="busy || conditionsBusy"
           @click="tab = 'history'"
         >
           变更历史
@@ -209,7 +226,7 @@ onMounted(() => {
       </nav>
       <div v-if="tab === 'laboratory'">
         <form class="archive-form" @submit.prevent="save('laboratory')">
-          <fieldset :disabled="busy">
+          <fieldset :disabled="busy || conditionsBusy">
             <legend>{{ data.laboratory.code }} · 实验室资料</legend>
             <label>实验室名称<input v-model="labForm.name" required /></label>
             <label>位置<input v-model="labForm.location" required /></label>
@@ -221,7 +238,7 @@ onMounted(() => {
           </fieldset>
         </form>
         <form class="archive-form" @submit.prevent="save('managers')">
-          <fieldset :disabled="busy">
+          <fieldset :disabled="busy || conditionsBusy">
             <legend>管理人员</legend>
             <label
               v-for="person in data.administrator_options"
@@ -239,7 +256,9 @@ onMounted(() => {
       <div v-else-if="tab === 'equipment'">
         <header class="archive-list-header">
           <h3>设备台账</h3>
-          <button :disabled="busy" @click="editEquipment()">新增设备</button>
+          <button :disabled="busy || conditionsBusy" @click="editEquipment()">
+            新增设备
+          </button>
         </header>
         <p v-if="!data.equipment.length" role="status">尚未登记设备。</p>
         <article
@@ -266,7 +285,7 @@ onMounted(() => {
             }}
           </p>
           <button
-            :disabled="busy"
+            :disabled="busy || conditionsBusy"
             :aria-label="`编辑设备 ${item.code}`"
             @click="editEquipment(item)"
           >
@@ -274,7 +293,7 @@ onMounted(() => {
           </button>
         </article>
         <form class="archive-form" @submit.prevent="save('equipment')">
-          <fieldset :disabled="busy">
+          <fieldset :disabled="busy || conditionsBusy">
             <legend>
               {{ equipmentForm.id ? '编辑设备档案' : '设备验收入库' }}
             </legend>
@@ -305,6 +324,12 @@ onMounted(() => {
           </fieldset>
         </form>
       </div>
+      <ResourceConditionsView
+        v-else-if="tab === 'conditions'"
+        :key="labId"
+        :lab-id="labId"
+        @busy="conditionsBusy = $event"
+      />
       <div v-else>
         <h3>变更历史</h3>
         <p>以下时间均为北京时间。</p>
