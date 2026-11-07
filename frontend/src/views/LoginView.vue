@@ -183,7 +183,7 @@ onMounted(async () => {
         class="side-booking primary"
         @click="startBooking"
       >
-        <AppIcon name="plus" />预约设备
+        <AppIcon name="plus" />预约资源
       </button>
       <button class="sidebar-account" @click="currentView = 'account'">
         <span class="avatar">{{ user.name.slice(0, 1) }}</span
@@ -265,7 +265,7 @@ onMounted(async () => {
     <button
       v-if="user.role !== 'administrator' && currentView !== 'account'"
       class="floating-booking"
-      aria-label="预约设备，搜索实验资源"
+      aria-label="预约资源，搜索实验资源"
       @click="startBooking"
     >
       <AppIcon name="plus" />预约

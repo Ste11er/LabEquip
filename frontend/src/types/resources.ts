@@ -60,6 +60,8 @@ export interface EquipmentReservation extends EquipmentReservationInput {
 }
 
 export interface MyReservation {
+  purpose?: string
+  participants?: ReservationParticipant[]
   id: string
   date: string
   start_minute: number
@@ -103,4 +105,29 @@ export interface MyReservationsResult {
 export interface CancellationResult {
   message: string
   reservation: { id: string; status: 'cancelled' }
+}
+
+export interface ReservationParticipantInput {
+  role: 'student' | 'teacher'
+  account: string
+}
+export interface ReservationParticipant extends ReservationParticipantInput {
+  id: string
+  name: string
+}
+export interface LaboratoryReservationInput {
+  laboratory_id: string
+  date: string
+  start_minute: number
+  end_minute: number
+  purpose: string
+  participants: ReservationParticipantInput[]
+}
+export interface LaboratoryReservation extends Omit<
+  LaboratoryReservationInput,
+  'participants'
+> {
+  id: string
+  status: 'confirmed'
+  participants: ReservationParticipant[]
 }

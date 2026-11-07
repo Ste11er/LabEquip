@@ -254,6 +254,21 @@ onMounted(refresh)
           selected.end_time
         }}（北京时间）
       </p>
+      <template v-if="selected.resource.type === 'laboratory'">
+        <p>实验用途：{{ selected.purpose || '未记录' }}</p>
+        <p>
+          其他参与者：{{
+            selected.participants?.length
+              ? selected.participants
+                  .map(
+                    (person) =>
+                      `${person.name || '未记录姓名'}（${person.role === 'student' ? '学生' : '教师'} · ${person.account || '未记录账号'}）`,
+                  )
+                  .join('、')
+              : '无'
+          }}
+        </p>
+      </template>
       <p>状态：{{ selected.status === 'cancelled' ? '已取消' : '已确认' }}</p>
       <button
         v-if="selected.can_cancel"

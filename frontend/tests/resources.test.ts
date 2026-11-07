@@ -7,6 +7,7 @@ import {
   myReservation,
   listLaboratories,
   resourceDetail,
+  bookLaboratory,
   searchResources,
 } from '../src/api/resources.ts'
 
@@ -203,5 +204,60 @@ test('cancellation failures remain errors and uncertain results are not automati
     throw new TypeError('connection lost')
   }
   await assert.rejects(cancelReservation('42'), /取消结果暂无法确认/)
+  assert.equal(calls, 1)
+})
+
+test('room booking sends purpose and participant accounts and retains canonical receipt', async () => {
+  const input = {
+    laboratory_id: '7',
+    date: '2030-06-01',
+    start_minute: 540,
+    end_minute: 600,
+    purpose: '集体实验',
+    participants: [{ role: 'student' as const, account: '2026001' }],
+  }
+  const receipt = {
+    ...input,
+    id: '91',
+    status: 'confirmed',
+    participants: [
+      { role: 'student', account: '2026001', id: '8', name: '参与学生' },
+    ],
+  }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/reservations/laboratory')
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.deepEqual(JSON.parse(String(init?.body)), input)
+    return Response.json(
+      { message: '整室预约已确认。', reservation: receipt },
+      { status: 201 },
+    )
+  }
+  assert.deepEqual(await bookLaboratory(input), receipt)
+})
+test('room booking surfaces denied participants, conflicts and uncertain outcomes without retry', async () => {
+  const input = {
+    laboratory_id: '7',
+    date: '2030-06-01',
+    start_minute: 540,
+    end_minute: 600,
+    purpose: '实验',
+    participants: [],
+  }
+  for (const status of [400, 401, 403, 404, 409, 503]) {
+    globalThis.fetch = async () =>
+      Response.json({ message: `预约错误 ${status}` }, { status })
+    await assert.rejects(
+      bookLaboratory(input),
+      new RegExp(`预约错误 ${status}`),
+    )
+  }
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    throw new TypeError('offline')
+  }
+  await assert.rejects(bookLaboratory(input), /刷新时段确认状态/)
   assert.equal(calls, 1)
 })

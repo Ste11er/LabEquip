@@ -3,6 +3,7 @@
 
 #include <drogon/drogon.h>
 #include <algorithm>
+#include <sstream>
 
 namespace lab
 {
@@ -49,7 +50,7 @@ void myReservations(const drogon::orm::DbClientPtr &database,
     }
     database->execSqlAsync(R"SQL(
         SELECT b.id, b.booking_date, b.start_minute, b.end_minute, b.status,
-               b.cancellation_source, b.cancellation_reason,
+               b.purpose, b.participants::TEXT AS participants, b.cancellation_source, b.cancellation_reason,
                to_char(b.cancelled_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS') AS cancelled_at,
                CASE WHEN b.equipment_id IS NULL THEN 'laboratory' ELSE 'equipment' END AS resource_type,
                COALESCE(e.id,l.id) AS resource_id, COALESCE(e.code,l.code) AS resource_code,
@@ -76,6 +77,10 @@ void myReservations(const drogon::orm::DbClientPtr &database,
                 Json::Value item;
                 item["id"] = row["id"].as<std::string>();
                 item["date"] = row["booking_date"].as<std::string>();
+                item["purpose"] = row["purpose"].as<std::string>();
+                Json::CharReaderBuilder reader; std::string errors;
+                std::istringstream stream(row["participants"].as<std::string>());
+                Json::parseFromStream(reader,stream,&item["participants"],&errors);
                 item["start_minute"] = row["start_minute"].as<int>();
                 item["end_minute"] = row["end_minute"].as<int>();
                 item["start_time"] = clockTime(item["start_minute"].asInt());
@@ -229,6 +234,66 @@ void registerReservationController(const drogon::orm::DbClientPtr &database)
                 [callback](const drogon::orm::DrogonDbException &) {
                     error(callback, 503, "预约服务暂不可用，请刷新时段确认状态后重试。");
                 }, id, user["role"].asString(), user["id"].asString(), date, start, end);
+        }, {drogon::Post});
+    drogon::app().registerHandler("/api/reservations/laboratory",
+        [database](const drogon::HttpRequestPtr &request, Callback &&callback) {
+            const auto user = request->session()->get<Json::Value>("user");
+            if (user.isNull()) { error(callback, 401, "请先登录后预约。"); return; }
+            if (user["role"] != "student" && user["role"] != "teacher")
+            {
+                error(callback, 403, "仅学生和教师可以预约实验室。"); return;
+            }
+            const auto payload = request->getJsonObject();
+            if (!payload || !payload->isObject() || !(*payload)["laboratory_id"].isString() ||
+                !(*payload)["purpose"].isString() || !(*payload)["participants"].isArray() ||
+                !(*payload)["date"].isString() || !(*payload)["start_minute"].isInt() ||
+                !(*payload)["end_minute"].isInt())
+            {
+                error(callback, 400, "请提供实验室编号、用途、参与者列表、日期和整数起止分钟。"); return;
+            }
+            for (const auto &person : (*payload)["participants"])
+            {
+                if (!person.isObject() || !person["role"].isString() || !person["account"].isString() ||
+                    (person["role"] != "student" && person["role"] != "teacher"))
+                { error(callback, 400, "请填写参与者身份及学号或教师账号。"); return; }
+            }
+            const auto id = (*payload)["laboratory_id"].asString();
+            const auto date = (*payload)["date"].asString();
+            const auto start = (*payload)["start_minute"].asInt();
+            const auto end = (*payload)["end_minute"].asInt();
+            if (id.empty() || id.size() > 18 ||
+                !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); }) ||
+                !validDate(date) || start < 0 || end > 1440 || start >= end || start % 30 || end % 30)
+            {
+                error(callback, 400, "请选择同一天内有效的日期和 30 分钟整倍数时段。"); return;
+            }
+            database->execSqlAsync("SELECT * FROM book_laboratory($1,$2,$3,$4,$5,$6,$7,$8::jsonb)",
+                [callback, id, date, start, end](const drogon::orm::Result &rows) {
+                    const auto row = rows[0];
+                    const auto status = row["http_status"].as<int>();
+                    Json::Value body;
+                    body["message"] = row["message"].as<std::string>();
+                    if (status == 201)
+                    {
+                        auto &reservation = body["reservation"];
+                        reservation["id"] = row["reservation_id"].as<std::string>();
+                        reservation["laboratory_id"] = id;
+                        reservation["date"] = date;
+                        reservation["start_minute"] = start;
+                        reservation["end_minute"] = end;
+                        reservation["status"] = "confirmed";
+                        Json::Value details; Json::CharReaderBuilder reader; std::string errors;
+                        std::istringstream stream(row["booking"].as<std::string>());
+                        Json::parseFromStream(reader,stream,&details,&errors);
+                        reservation["purpose"] = details["purpose"];
+                        reservation["participants"] = details["participants"];
+                    }
+                    respond(callback, status, body);
+                },
+                [callback](const drogon::orm::DrogonDbException &) {
+                    error(callback, 503, "预约服务暂不可用，请刷新时段确认状态后重试。");
+                }, id, user["role"].asString(), user["id"].asString(), date, start, end,
+                (*payload)["purpose"].asString(), (*payload)["participants"].toStyledString());
         }, {drogon::Post});
 }
 }

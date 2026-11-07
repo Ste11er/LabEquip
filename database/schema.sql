@@ -545,3 +545,67 @@ EXCEPTION
     WHEN check_violation OR foreign_key_violation OR invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range OR not_null_violation OR invalid_parameter_value THEN
         RETURN jsonb_build_object('http_status',400,'message','请检查人员、资源、日期及半小时时段。');
 END; $$;
+
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT '';
+
+CREATE OR REPLACE FUNCTION book_laboratory(
+    p_lab BIGINT, p_role TEXT, p_user BIGINT, p_date DATE,
+    p_start INTEGER, p_end INTEGER, p_purpose TEXT, p_people JSONB
+) RETURNS TABLE(http_status INTEGER, message TEXT, reservation_id BIGINT, booking JSONB)
+LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    lab_state TEXT;
+    created_id BIGINT;
+    person JSONB;
+    person_id BIGINT;
+    person_name TEXT;
+    person_account TEXT;
+    people JSONB:='[]';
+BEGIN
+    IF p_date IS NULL OR p_start IS NULL OR p_end IS NULL OR p_start<0 OR p_end>1440 OR
+       p_start>=p_end OR p_start%30<>0 OR p_end%30<>0 OR btrim(COALESCE(p_purpose,''))='' OR
+       jsonb_typeof(p_people) IS DISTINCT FROM 'array' THEN
+        RETURN QUERY SELECT 400,'请填写实验用途和有效的半小时时段。',NULL::BIGINT,NULL::JSONB; RETURN;
+    END IF;
+    SELECT status INTO lab_state FROM laboratories WHERE id=p_lab FOR UPDATE;
+    IF NOT FOUND THEN RETURN QUERY SELECT 404,'未找到该实验室。',NULL::BIGINT,NULL::JSONB; RETURN; END IF;
+    IF lab_state<>'active' OR EXISTS(SELECT 1 FROM equipment WHERE laboratory_id=p_lab AND status<>'active') THEN
+        RETURN QUERY SELECT 409,'实验室已关闭或室内有停用设备，请联系管理员协调。',NULL::BIGINT,NULL::JSONB; RETURN;
+    END IF;
+    IF p_role='student' THEN PERFORM id FROM students WHERE id=p_user FOR SHARE;
+    ELSIF p_role='teacher' THEN PERFORM id FROM local_accounts WHERE id=p_user AND role='teacher' FOR SHARE;
+    ELSE RETURN QUERY SELECT 403,'仅学生和教师可以预约实验室。',NULL::BIGINT,NULL::JSONB; RETURN; END IF;
+    IF NOT FOUND THEN RETURN QUERY SELECT 403,'当前身份已失效，请重新登录。',NULL::BIGINT,NULL::JSONB; RETURN; END IF;
+    IF NOT has_laboratory_admission(p_lab,jsonb_build_object('role',p_role,'id',p_user::TEXT)) THEN
+        RETURN QUERY SELECT 403,'负责人尚未获得该实验室准入。',NULL::BIGINT,NULL::JSONB; RETURN;
+    END IF;
+    FOR person IN SELECT value FROM jsonb_array_elements(p_people) LOOP
+        IF jsonb_typeof(person->'account') IS DISTINCT FROM 'string' OR btrim(person->>'account')='' THEN
+            RETURN QUERY SELECT 400,'参与者须填写有效的学生学号或教师账号。',NULL::BIGINT,NULL::JSONB; RETURN;
+        END IF;
+        IF person->>'role'='student' THEN
+            SELECT id,name,campus_id INTO person_id,person_name,person_account FROM students WHERE campus_id=btrim(person->>'account') FOR SHARE;
+        ELSIF person->>'role'='teacher' THEN
+            SELECT id,name,account INTO person_id,person_name,person_account FROM local_accounts WHERE account=btrim(person->>'account') AND role='teacher' FOR SHARE;
+        ELSE RETURN QUERY SELECT 400,'参与者身份仅可为学生或教师。',NULL::BIGINT,NULL::JSONB; RETURN; END IF;
+        IF NOT FOUND OR NOT has_laboratory_admission(p_lab,jsonb_build_object('role',person->>'role','id',person_id::TEXT)) THEN
+            RETURN QUERY SELECT 403,'参与者未登记或缺少该实验室准入：'||btrim(person->>'account'),NULL::BIGINT,NULL::JSONB; RETURN;
+        END IF;
+        IF NOT people @> jsonb_build_array(jsonb_build_object('role',person->>'role','id',person_id::TEXT)) AND NOT (person->>'role'=p_role AND person_id=p_user) THEN
+            people:=people||jsonb_build_array(jsonb_build_object('role',person->>'role','id',person_id::TEXT,'account',person_account,'name',person_name));
+        END IF;
+    END LOOP;
+    IF (p_date+p_start*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'<=clock_timestamp() THEN
+        RETURN QUERY SELECT 400,'预约开始时间必须在未来。',NULL::BIGINT,NULL::JSONB; RETURN;
+    END IF;
+    IF EXISTS(SELECT 1 FROM generate_series(p_start,p_end-30,30) minute WHERE NOT EXISTS(
+        SELECT 1 FROM laboratory_openings o WHERE o.laboratory_id=p_lab AND o.opening_date=p_date AND o.start_minute<=minute AND o.end_minute>=minute+30)) THEN
+        RETURN QUERY SELECT 409,'预约区间未完整落在实验室开放时段内。',NULL::BIGINT,NULL::JSONB; RETURN;
+    END IF;
+    INSERT INTO reservations(laboratory_id,student_id,local_account_id,booking_date,start_minute,end_minute,purpose,participants)
+    VALUES(p_lab,CASE WHEN p_role='student' THEN p_user END,CASE WHEN p_role='teacher' THEN p_user END,p_date,p_start,p_end,btrim(p_purpose),people)
+    RETURNING id INTO created_id;
+    RETURN QUERY SELECT 201,'整室预约已确认。',created_id,jsonb_build_object('purpose',btrim(p_purpose),'participants',people);
+EXCEPTION WHEN exclusion_violation THEN
+    RETURN QUERY SELECT 409,'预约时段已被占用，请刷新后重新选择。',NULL::BIGINT,NULL::JSONB;
+END; $$;

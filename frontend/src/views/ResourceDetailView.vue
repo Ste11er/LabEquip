@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { bookEquipment, resourceDetail } from '../api/resources'
-import type { Resource, ResourceDetail, ResourceSlot } from '../types/resources'
+import { bookEquipment, bookLaboratory, resourceDetail } from '../api/resources'
+import type {
+  Resource,
+  ResourceDetail,
+  ResourceSlot,
+  ReservationParticipantInput,
+} from '../types/resources'
 import { selectSlot } from './slotSelection'
 import type { SlotRange } from './slotSelection'
 
@@ -16,6 +21,8 @@ const selection = ref<SlotRange | null>(null)
 const submitting = ref(false)
 const bookingError = ref('')
 const bookingSuccess = ref('')
+const purpose = ref('')
+const participants = ref<ReservationParticipantInput[]>([])
 const labels: Record<ResourceSlot['status'], string> = {
   free: '空闲',
   occupied: '占用',
@@ -75,12 +82,28 @@ async function reserve() {
   bookingSuccess.value = ''
   const summary = chosen.value
   try {
-    const receipt = await bookEquipment({
-      equipment_id: detail.value.resource.id,
+    const interval = {
       date: detail.value.date,
       start_minute: detail.value.slots[selection.value.start].start_minute,
       end_minute: detail.value.slots[selection.value.end].end_minute,
-    })
+    }
+    const receipt =
+      props.resource.type === 'equipment'
+        ? await bookEquipment({
+            ...interval,
+            equipment_id: detail.value.resource.id,
+          })
+        : await bookLaboratory({
+            ...interval,
+            laboratory_id: detail.value.resource.id,
+            purpose: purpose.value.trim(),
+            participants: participants.value.map((person) => ({
+              role: person.role,
+              account: person.account.trim(),
+            })),
+          })
+    purpose.value = ''
+    participants.value = []
     bookingSuccess.value = `预约已确认，编号 ${receipt.id}：${summary}。`
   } catch (error) {
     bookingError.value =
@@ -233,15 +256,79 @@ onMounted(load)
       >
         清除选择
       </button>
-      <button
-        v-if="selection && resource.type === 'equipment' && canBookEquipment"
-        class="primary booking-submit"
-        type="button"
-        :disabled="submitting || date !== detail.date"
-        @click="reserve"
+      <form
+        v-if="selection && canBookEquipment"
+        class="reservation-form"
+        @submit.prevent="reserve"
       >
-        {{ submitting ? '正在提交…' : '提交设备预约' }}
-      </button>
+        <fieldset :disabled="submitting || date !== detail.date">
+          <legend>
+            {{ resource.type === 'laboratory' ? '整室预约安排' : '设备预约' }}
+          </legend>
+          <p>{{ chosen }}</p>
+          <template v-if="resource.type === 'laboratory'">
+            <label
+              >实验用途<textarea
+                v-model="purpose"
+                rows="2"
+                required
+                placeholder="说明实验内容或集体活动用途"
+              />
+            </label>
+            <p>
+              当前登录人是使用负责人，无需重复填写本人。负责人和参与者均须有实验室准入；实际操作设备时，各人还须具备相应资格。
+            </p>
+            <div
+              v-for="(person, index) in participants"
+              :key="index"
+              class="participant-row"
+            >
+              <label
+                >参与者身份<select
+                  v-model="person.role"
+                  :aria-label="`参与者 ${index + 1} 身份`"
+                >
+                  <option value="student">学生</option>
+                  <option value="teacher">教师</option>
+                </select></label
+              >
+              <label
+                >{{ person.role === 'student' ? '学生学号' : '教师账号'
+                }}<input
+                  v-model="person.account"
+                  :aria-label="`参与者 ${index + 1} ${person.role === 'student' ? '学号' : '账号'}`"
+                  required
+                  autocomplete="off"
+              /></label>
+              <button
+                type="button"
+                :aria-label="`移除参与者 ${index + 1}`"
+                @click="participants.splice(index, 1)"
+              >
+                移除
+              </button>
+            </div>
+            <p v-if="!participants.length">
+              未添加其他参与者；仅登记当前负责人。
+            </p>
+            <button
+              type="button"
+              @click="participants.push({ role: 'student', account: '' })"
+            >
+              添加参与者
+            </button>
+          </template>
+          <button class="primary booking-submit" type="submit">
+            {{
+              submitting
+                ? '正在提交…'
+                : resource.type === 'laboratory'
+                  ? '提交整室预约'
+                  : '提交设备预约'
+            }}
+          </button>
+        </fieldset>
+      </form>
       <p class="selection-note">
         时段按当前开放与占用情况显示，实际预约还需核对人员准入、设备资格及最新占用。
       </p>

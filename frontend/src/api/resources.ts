@@ -8,6 +8,8 @@ import type {
   MyReservation,
   MyReservationsResult,
   CancellationResult,
+  LaboratoryReservationInput,
+  LaboratoryReservation,
 } from '../types/resources'
 
 async function request<T>(
@@ -109,4 +111,15 @@ export function cancelReservation(
     { reason },
     'cancellation',
   )
+}
+
+export async function bookLaboratory(
+  input: LaboratoryReservationInput,
+): Promise<LaboratoryReservation> {
+  return (
+    await request<{ reservation: LaboratoryReservation }>(
+      '/reservations/laboratory',
+      input,
+    )
+  ).reservation
 }
