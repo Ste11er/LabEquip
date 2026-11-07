@@ -1340,3 +1340,85 @@ small {
 .danger-button:hover:not(:disabled) {
   background: #a72538;
 }
+
+.archive-page {
+  padding: 24px;
+}
+.archive-page > label {
+  display: block;
+  margin: 20px 0 12px;
+}
+.archive-page select {
+  display: block;
+  width: 100%;
+  max-width: 460px;
+  margin-top: 8px;
+}
+.archive-form {
+  margin: 24px 0;
+  max-width: 620px;
+}
+.archive-form fieldset {
+  display: grid;
+  gap: 16px;
+  border: 1px solid #eff3f4;
+  border-radius: 16px;
+  padding: 20px;
+  min-width: 0;
+}
+.archive-form label:not(.manager-choice) {
+  display: grid;
+  gap: 8px;
+}
+.archive-form input:not([type='checkbox']),
+.archive-form textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.manager-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.archive-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.archive-equipment {
+  padding: 20px 0;
+  border-bottom: 1px solid #eff3f4;
+  overflow-wrap: anywhere;
+}
+.archive-equipment h4 {
+  margin: 0 0 10px;
+}
+.archive-equipment small {
+  color: #536471;
+  font-weight: 400;
+}
+.archive-history {
+  padding: 18px 0;
+  border-bottom: 1px solid #eff3f4;
+  overflow-wrap: anywhere;
+}
+.archive-history summary {
+  cursor: pointer;
+  line-height: 1.6;
+}
+.archive-history dt {
+  font-weight: 700;
+}
+.archive-history dd {
+  margin: 4px 0 14px;
+  color: #536471;
+}
+@media (max-width: 640px) {
+  .archive-page {
+    padding: 16px;
+  }
+  .archive-form fieldset {
+    padding: 14px;
+  }
+}

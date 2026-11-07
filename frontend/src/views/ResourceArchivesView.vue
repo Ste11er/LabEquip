@@ -1,0 +1,341 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { loadArchives, saveArchive } from '../api/archives'
+import type {
+  Archives,
+  ArchiveHistory,
+  ArchiveSnapshot,
+  EquipmentArchive,
+} from '../types/archives'
+import type { ManagedLab } from '../types/auth'
+
+const props = defineProps<{ laboratories: ManagedLab[]; accountId: string }>()
+const emit = defineEmits<{ updated: [] }>()
+const labId = ref('')
+const data = ref<Archives | null>(null)
+const tab = ref<'laboratory' | 'equipment' | 'history'>('laboratory')
+const busy = ref(false)
+const errorMessage = ref('')
+const notice = ref('')
+const managers = ref<string[]>([])
+const labForm = reactive({
+  name: '',
+  location: '',
+  purpose: '',
+  responsible_person: '',
+})
+const blankEquipment = () => ({
+  id: '',
+  code: '',
+  name: '',
+  model: '',
+  purchased_on: '',
+  accepted_on: '',
+  responsible_person: '',
+  purpose: '',
+  qualification_requirement: '',
+})
+const equipmentForm = reactive(blankEquipment())
+const fields = [
+  { key: 'code', label: '设备编号', type: 'text' },
+  { key: 'name', label: '设备名称', type: 'text' },
+  { key: 'model', label: '型号', type: 'text' },
+  { key: 'purchased_on', label: '购入日期', type: 'date' },
+  { key: 'accepted_on', label: '验收日期', type: 'date' },
+  { key: 'responsible_person', label: '设备负责人', type: 'text' },
+  { key: 'purpose', label: '用途', type: 'text' },
+] as const
+const labels: Record<string, string> = {
+  code: '编号',
+  name: '名称',
+  location: '位置',
+  purpose: '用途',
+  model: '型号',
+  purchased_on: '购入日期',
+  accepted_on: '验收日期',
+  responsible_person: '负责人',
+  qualification_requirement: '设备资格要求',
+  laboratory_id: '归属实验室',
+  status: '运行状态',
+}
+
+async function refresh() {
+  if (!labId.value) {
+    data.value = null
+    return
+  }
+  busy.value = true
+  errorMessage.value = ''
+  data.value = null
+  try {
+    const result = await loadArchives(labId.value)
+    data.value = result
+    for (const key of Object.keys(labForm) as (keyof typeof labForm)[])
+      labForm[key] = result.laboratory[key]
+    managers.value = [...result.managers]
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '读取失败。'
+  } finally {
+    busy.value = false
+  }
+}
+function switchLab() {
+  notice.value = ''
+  Object.assign(equipmentForm, blankEquipment())
+  void refresh()
+}
+function editEquipment(item?: EquipmentArchive) {
+  Object.assign(equipmentForm, blankEquipment())
+  if (item)
+    for (const key of Object.keys(
+      equipmentForm,
+    ) as (keyof typeof equipmentForm)[])
+      equipmentForm[key] = item[key] ?? ''
+  notice.value = ''
+}
+async function save(action: 'laboratory' | 'equipment' | 'managers') {
+  if (busy.value) return
+  busy.value = true
+  errorMessage.value = ''
+  notice.value = ''
+  let saved = false
+  try {
+    const payload =
+      action === 'laboratory'
+        ? labForm
+        : action === 'equipment'
+          ? equipmentForm
+          : { ids: managers.value }
+    const result = await saveArchive(labId.value, action, payload)
+    notice.value = result.message
+    saved = true
+    if (action === 'equipment') Object.assign(equipmentForm, blankEquipment())
+    if (action === 'managers' && !managers.value.includes(props.accountId)) {
+      data.value = null
+      labId.value = ''
+      notice.value = '管理员关系已保存，当前账号已退出本实验室管理范围。'
+    }
+    emit('updated')
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '保存失败。'
+  } finally {
+    busy.value = false
+  }
+  if (saved) await refresh()
+}
+function describe(value: unknown) {
+  return value === null || value === undefined || value === ''
+    ? '未填写'
+    : String(value)
+}
+function snapshotField(snapshot: ArchiveSnapshot, key: string) {
+  return snapshot && !Array.isArray(snapshot) ? snapshot[key] : undefined
+}
+function managerNames(snapshot: ArchiveSnapshot) {
+  if (!Array.isArray(snapshot)) return '无'
+  return (
+    snapshot
+      .map((id) => {
+        const person = data.value?.administrator_options.find(
+          (a) => a.id === id,
+        )
+        return person ? `${person.name}（${person.account}）` : id
+      })
+      .join('、') || '无'
+  )
+}
+function changes(item: ArchiveHistory) {
+  return Object.entries(labels)
+    .filter(
+      ([key]) =>
+        snapshotField(item.before_data, key) !==
+        snapshotField(item.after_data, key),
+    )
+    .map(([key, label]) => ({
+      label,
+      before: describe(snapshotField(item.before_data, key)),
+      after: describe(snapshotField(item.after_data, key)),
+    }))
+}
+onMounted(() => {
+  labId.value = props.laboratories[0]?.id || ''
+  void refresh()
+})
+</script>
+
+<template>
+  <section class="archive-page" aria-label="实验室与设备档案">
+    <h2>实验室与设备档案</h2>
+    <p>维护资源资料、责任人员及设备验收入库记录。</p>
+    <label
+      >管理实验室
+      <select v-model="labId" :disabled="busy" @change="switchLab">
+        <option value="" disabled>请选择实验室</option>
+        <option v-for="lab in laboratories" :key="lab.id" :value="lab.id">
+          {{ lab.name }} · {{ lab.code }}
+        </option>
+      </select>
+    </label>
+    <p v-if="laboratories.length === 0" role="status">
+      尚未分配管理实验室，请联系项目负责人配置。
+    </p>
+    <button v-if="labId" :disabled="busy" @click="refresh">刷新档案</button>
+    <p v-if="busy" role="status">正在处理档案…</p>
+    <p v-if="notice" class="success" role="status">{{ notice }}</p>
+    <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+    <template v-if="data">
+      <nav class="feed-tabs" aria-label="档案栏目">
+        <button
+          :aria-pressed="tab === 'laboratory'"
+          :disabled="busy"
+          @click="tab = 'laboratory'"
+        >
+          实验室档案
+        </button>
+        <button
+          :aria-pressed="tab === 'equipment'"
+          :disabled="busy"
+          @click="tab = 'equipment'"
+        >
+          设备台账
+        </button>
+        <button
+          :aria-pressed="tab === 'history'"
+          :disabled="busy"
+          @click="tab = 'history'"
+        >
+          变更历史
+        </button>
+      </nav>
+      <div v-if="tab === 'laboratory'">
+        <form class="archive-form" @submit.prevent="save('laboratory')">
+          <fieldset :disabled="busy">
+            <legend>{{ data.laboratory.code }} · 实验室资料</legend>
+            <label>实验室名称<input v-model="labForm.name" required /></label>
+            <label>位置<input v-model="labForm.location" required /></label>
+            <label>用途<input v-model="labForm.purpose" required /></label>
+            <label
+              >实验室负责人<input v-model="labForm.responsible_person" required
+            /></label>
+            <button class="primary" type="submit">保存实验室档案</button>
+          </fieldset>
+        </form>
+        <form class="archive-form" @submit.prevent="save('managers')">
+          <fieldset :disabled="busy">
+            <legend>管理人员</legend>
+            <label
+              v-for="person in data.administrator_options"
+              :key="person.id"
+              class="manager-choice"
+              ><input v-model="managers" type="checkbox" :value="person.id" />{{
+                person.name
+              }}（{{ person.account }}）</label
+            >
+            <p>移除自己的管理权限后，将无法继续维护本实验室。</p>
+            <button type="submit">保存管理员关系</button>
+          </fieldset>
+        </form>
+      </div>
+      <div v-else-if="tab === 'equipment'">
+        <header class="archive-list-header">
+          <h3>设备台账</h3>
+          <button :disabled="busy" @click="editEquipment()">新增设备</button>
+        </header>
+        <p v-if="!data.equipment.length" role="status">尚未登记设备。</p>
+        <article
+          v-for="item in data.equipment"
+          :key="item.id"
+          class="archive-equipment"
+        >
+          <h4>
+            {{ item.name }} <small>{{ item.code }}</small>
+          </h4>
+          <p>
+            {{ item.model || '型号未填写' }} · 负责人：{{
+              item.responsible_person || '未填写'
+            }}
+          </p>
+          <p>
+            归属：{{ data.laboratory.name }} · 购入
+            {{ item.purchased_on || '未填写' }} · 验收
+            {{ item.accepted_on || '未填写' }}
+          </p>
+          <p>
+            用途：{{ item.purpose || '未填写' }}；资格要求：{{
+              item.qualification_requirement || '无额外要求'
+            }}
+          </p>
+          <button
+            :disabled="busy"
+            :aria-label="`编辑设备 ${item.code}`"
+            @click="editEquipment(item)"
+          >
+            编辑档案
+          </button>
+        </article>
+        <form class="archive-form" @submit.prevent="save('equipment')">
+          <fieldset :disabled="busy">
+            <legend>
+              {{ equipmentForm.id ? '编辑设备档案' : '设备验收入库' }}
+            </legend>
+            <p>归属实验室：{{ data.laboratory.name }}</p>
+            <label v-for="field in fields" :key="field.key"
+              >{{ field.label
+              }}<input
+                v-model="equipmentForm[field.key]"
+                :type="field.type"
+                required
+            /></label>
+            <label
+              >设备资格要求（普通设备可留空）<textarea
+                v-model="equipmentForm.qualification_requirement"
+                rows="2"
+              />
+            </label>
+            <button class="primary" type="submit">
+              {{ equipmentForm.id ? '保存设备档案' : '登记入库' }}
+            </button>
+            <button
+              v-if="equipmentForm.id"
+              type="button"
+              @click="editEquipment()"
+            >
+              取消编辑
+            </button>
+          </fieldset>
+        </form>
+      </div>
+      <div v-else>
+        <h3>变更历史</h3>
+        <p>以下时间均为北京时间。</p>
+        <p v-if="!data.history.length" role="status">暂无档案变更。</p>
+        <details
+          v-for="item in data.history"
+          :key="item.id"
+          class="archive-history"
+        >
+          <summary>
+            {{ item.recorded_at }} · {{ item.actor_name }} ·
+            {{
+              {
+                laboratory: '实验室资料',
+                equipment: '设备档案',
+                managers: '管理员关系',
+              }[item.action]
+            }}
+          </summary>
+          <p v-if="item.action === 'managers'">
+            {{ managerNames(item.before_data) }} →
+            {{ managerNames(item.after_data) }}
+          </p>
+          <dl v-else>
+            <div v-for="change in changes(item)" :key="change.label">
+              <dt>{{ change.label }}</dt>
+              <dd>{{ change.before }} → {{ change.after }}</dd>
+            </div>
+          </dl>
+        </details>
+      </div>
+    </template>
+  </section>
+</template>

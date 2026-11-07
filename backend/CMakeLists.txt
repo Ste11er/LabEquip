@@ -22,6 +22,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_executable(lab_backend
     src/main.cc
+    src/controllers/ArchiveController.cc
     src/controllers/HealthController.cc
     src/controllers/ResourceController.cc
     src/controllers/ReservationController.cc

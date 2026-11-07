@@ -7,12 +7,12 @@ import {
   logout,
   verifyStudent,
   managedLabs,
-  managedLab,
 } from '../api/auth'
 import type { AuthenticatedUser, ManagedLab } from '../types/auth'
 import ResourceCatalog from './ResourceCatalog.vue'
 import MyReservationsView from './MyReservationsView.vue'
 import AppIcon from '../components/AppIcon.vue'
+import ResourceArchivesView from './ResourceArchivesView.vue'
 
 const user = ref<AuthenticatedUser | null>(null)
 const mode = ref<'student' | 'local'>('student')
@@ -24,7 +24,6 @@ const busy = ref(false)
 const checking = ref(true)
 const errorMessage = ref('')
 const labs = ref<ManagedLab[]>([])
-const selectedLab = ref<ManagedLab | null>(null)
 const currentView = ref<
   'resources' | 'reservations' | 'management' | 'account'
 >('resources')
@@ -45,7 +44,6 @@ async function applyUser(value: AuthenticatedUser | null) {
   user.value = value
   currentView.value = 'resources'
   labs.value = []
-  selectedLab.value = null
   if (value?.role === 'administrator') labs.value = await managedLabs()
 }
 
@@ -106,16 +104,11 @@ async function switchMode(value: 'student' | 'local') {
   errorMessage.value = ''
 }
 
-async function openLab(id: string) {
-  busy.value = true
-  errorMessage.value = ''
-  selectedLab.value = null
+async function refreshLabs() {
   try {
-    selectedLab.value = await managedLab(id)
+    labs.value = await managedLabs()
   } catch (error) {
     showError(error)
-  } finally {
-    busy.value = false
   }
 }
 
@@ -228,37 +221,14 @@ onMounted(async () => {
           currentView === 'reservations' && user.role !== 'administrator'
         "
       />
-      <section
+      <ResourceArchivesView
         v-else-if="
           currentView === 'management' && user.role === 'administrator'
         "
-        class="management-page"
-        aria-label="管理实验室"
-      >
-        <h2>我管理的实验室</h2>
-        <p>查看已分配的实验室与管理范围。</p>
-        <p v-if="labs.length === 0" role="status">
-          尚未分配管理实验室，请联系项目负责人配置。
-        </p>
-        <ul class="managed-labs">
-          <li v-for="lab in labs" :key="lab.id">
-            <span class="avatar"><AppIcon name="lab" /></span
-            ><span class="lab-info"
-              ><strong>{{ lab.name }}</strong
-              ><small>{{ lab.code }}</small></span
-            ><button :disabled="busy" @click="openLab(lab.id)">查看详情</button>
-          </li>
-        </ul>
-        <section
-          v-if="selectedLab"
-          class="managed-detail"
-          aria-label="管理实验室详情"
-        >
-          <h3>{{ selectedLab.name }}</h3>
-          <p>实验室编号：{{ selectedLab.code }}</p>
-          <span class="role-label">已授权管理</span>
-        </section>
-      </section>
+        :laboratories="labs"
+        :account-id="user.id"
+        @updated="refreshLabs"
+      />
       <section
         v-else-if="currentView === 'account'"
         class="account-page"

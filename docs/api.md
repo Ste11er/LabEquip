@@ -1,6 +1,6 @@
 # 身份认证、资源查询与实验室管理权限接口
 
-浏览器与后端同源访问，响应均为 JSON 且不缓存。登录态由 HttpOnly、SameSite=Strict 的 `LAB_SESSION` Cookie 管理；前端请求携带 Cookie，不保存令牌。以下接口实现 PB-01—PB-06。
+浏览器与后端同源访问，响应均为 JSON 且不缓存。登录态由 HttpOnly、SameSite=Strict 的 `LAB_SESSION` Cookie 管理；前端请求携带 Cookie，不保存令牌。以下列出当前已实现接口，功能编号对应 [产品待办列表](../md/2.1-产品待办列表.md)。
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@
 | 401 | 登录或验证码失败，或当前请求尚未登录、会话已失效 |
 | 403 | 校园返回的身份不属于学生，或当前用户无管理接口、目标实验室的访问权限 |
 | 404 | 场地或设备不存在，或未找到本人有权读取的预约详情 |
-| 409 | 预约区间占用、资源关闭／停用或不在开放安排内 |
+| 409 | 预约区间占用、资源关闭／停用、不在开放安排内、设备编号重复，或资格变更影响有效预约 |
 | 410 | 短信验证已过期或已使用，需重新输入账号密码 |
 | 502 | 校园身份信息不完整，无法建立本地身份 |
 | 503 | 认证服务、上游接口或本地数据库暂不可用 |
@@ -135,7 +135,7 @@
 
 条件检查和插入由 `book_equipment` 在一次数据库事务内完成，持有实验室与设备行锁及必要授权行锁。`reservation_overlap_guard` 对整室和设备的有效预约写入统一检查冲突。并发争抢同一时段时仅一项确认；后到请求在等待锁后读取已提交的占用。实现采用 PostgreSQL 默认 `READ COMMITTED` 隔离级别及 `VOLATILE` 函数，后者在内部查询开始时取得新快照，见 [PostgreSQL 函数可变性说明](https://www.postgresql.org/docs/current/xfunc-volatility.html)。
 
-页面收到确认后保留编号，清除选择并重新读取时段；明确失败后也刷新状态。提交网络异常时不自动重试，提示用户先确认占用，避免在结果未知时再次提交。整室预约提交在 PB-14 实现。
+页面收到确认后保留编号，清除选择并重新读取时段；明确失败后也刷新状态。提交网络异常时不自动重试，提示用户先确认占用，避免在结果未知时再次提交。整室预约提交在 PB-05 实现。
 
 ## 本人预约与处理结果
 
@@ -186,7 +186,7 @@
 }
 ```
 
-通知与对应预约在同一次查询中生成，取消时间均按北京时间输出；未记录时为 `null`。接口不返回其他预约人的身份或通知。PB-06 读取已有处理记录，主动取消和故障停用的写入流程分别在 PB-07、PB-20 实现。
+通知与对应预约在同一次查询中生成，取消时间均按北京时间输出；未记录时为 `null`。接口不返回其他预约人的身份或通知。PB-06 读取已有处理记录，主动取消和故障停用的写入流程分别在 PB-06、PB-10 实现。
 
 ## 管理员实验室范围
 
@@ -195,10 +195,44 @@
 | `GET /api/admin/labs` | `{"laboratories":[{"id":"1","code":"LAB-001","name":"教学实验室"}]}` | 仅管理员，返回数据库中明确分配给该账号的实验室；未分配时为空数组 |
 | `GET /api/admin/labs/{id}` | `{"laboratory":{"id":"1","code":"LAB-001","name":"教学实验室"}}` | 每次请求查询管理关系；无分配返回 403，非数字 ID 返回 400 |
 
-未登录请求返回 401，学生和教师请求返回 403。查询不接受客户端提供的角色或实验室授权列表；移除数据库中的管理关系后，该会话对对应实验室的下一次读取即被拒绝。本接口提供编号和名称的只读信息，完整档案编辑在 PB-13 实现。
+未登录请求返回 401，学生和教师请求返回 403。查询不接受客户端提供的角色或实验室授权列表；移除数据库中的管理关系后，该会话对对应实验室的下一次读取即被拒绝。本接口提供管理范围的编号和名称；完整档案通过以下档案接口维护。
 
 ## 本机认证适配
 
 Python 适配服务内部提供 `/login`、`/verify`、`/cancel` 三个 POST 接口，仅监听 `127.0.0.1:8081`，要求 `Authorization: Bearer <LAB_AUTH_SECRET>`。C++ 后端保管内部验证标识，不向浏览器返回。适配服务没有用户档案或持久会话，短信等待最多 5 分钟。
 
 ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该版本的 `CASClient.mfa.is_required()`、`send_sms()`、`verify_sms()`、`login()` 和 `get_user_info()` 接口完成。来源：[上游认证实现](https://github.com/Illustar0/ZZU.Py/blob/a9bd49a0b25879e87ce7eaf883559d434fef6a81/zzupy/app/auth.py)。
+
+## 实验室与设备档案（PB-02）
+
+所有档案请求要求管理员会话。每次请求在数据库中重新检查角色与目标实验室管理关系；未登录为 401，非管理员或无管理关系为 403，实验室 ID 格式无效为 400。资料更新和历史写入共同提交或回滚。
+
+| 方法与路径 | 请求／响应 |
+| --- | --- |
+| `GET /api/admin/labs/{id}/archives` | 返回 `laboratory`、`equipment`、`managers`、`administrator_options`、`history` |
+| `POST /api/admin/labs/{id}/archives/laboratory` | 保存实验室 `name`、`location`、`purpose`、`responsible_person`，均为必填文字 |
+| `POST /api/admin/labs/{id}/archives/equipment` | 登记或编辑设备，字段见下例；提供 `id` 时编辑，不提供或空字符串时新增 |
+| `POST /api/admin/labs/{id}/archives/managers` | `{"ids":["管理员账号的本地ID"]}`，仅接受预建管理员；空数组清除管理关系 |
+
+设备请求示例：
+
+```json
+{
+  "code":"PHY-2026-002",
+  "name":"光学测量仪",
+  "model":"OPT-200",
+  "purchased_on":"2026-10-10",
+  "accepted_on":"2026-10-12",
+  "responsible_person":"设备负责人",
+  "purpose":"光学测量教学",
+  "qualification_requirement":"须完成仪器培训"
+}
+```
+
+除 `id` 外字段均须提供，`qualification_requirement` 可为空字符串。日期须为有效的 YYYY-MM-DD，验收不早于购入。`code` 全局唯一；设备归属由路径中的实验室确定，客户端不能通过 `laboratory_id` 调拨设备，也不能通过状态字段停用资源。
+
+保存成功返回 `200 {"message":"档案已保存。"}`。无效资料返回 400，编辑其他实验室或不存在的设备返回 404，重复编号返回 409；设备有尚未结束的有效整室或单台预约时，修改资格要求返回 409。数据库失败返回 503，资料及历史均不提交。移除本人管理关系的当前请求可成功，下一次请求立即按新关系校验。
+
+`history` 按编号倒序返回，每项包含 `id`、`action`（`laboratory`／`equipment`／`managers`）、`before_data`、`after_data`、`actor_name` 和 `recorded_at`。档案快照保留当次完整资料，新增设备的 `before_data` 为 `null`；管理员关系快照为账号 ID 数组。时间格式为 YYYY-MM-DD HH:MM:SS，按北京时间输出。
+
+资源详情接口的 `resource` 另包含 `responsible_person`、`model`、`purchased_on` 和 `accepted_on`。旧档案未填字段显示空值或空字符串；实验室的设备专用字段为空。设备编辑保留原 ID 及预约关联，历史由 `resource_archive_history` 保存。

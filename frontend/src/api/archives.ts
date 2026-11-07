@@ -1,0 +1,46 @@
+import type { Archives } from '../types/archives'
+async function request<T>(
+  labId: string,
+  action = '',
+  body?: object,
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(
+      `/api/admin/labs/${encodeURIComponent(labId)}/archives${action ? '/' + action : ''}`,
+      {
+        method: body === undefined ? 'GET' : 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers:
+          body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      },
+    )
+  } catch {
+    throw new Error(
+      body === undefined
+        ? '档案服务暂不可用，请稍后重试。'
+        : '保存结果暂无法确认，请刷新档案后检查，勿重复提交。',
+    )
+  }
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error('档案响应无效，请刷新确认结果。')
+  }
+  if (!response.ok) throw new Error(result.message || '档案操作失败。')
+  return result
+}
+export function loadArchives(labId: string): Promise<Archives> {
+  return request(labId)
+}
+export function saveArchive(
+  labId: string,
+  action: 'laboratory' | 'equipment' | 'managers',
+  body: object,
+): Promise<{ message: string }> {
+  return request(labId, action, body)
+}

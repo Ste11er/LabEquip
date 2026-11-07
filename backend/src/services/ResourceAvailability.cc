@@ -22,12 +22,14 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
         WITH resources AS (
             SELECT 'laboratory' AS type, l.id, l.code, l.name, l.location, l.purpose, l.status,
                    l.id AS laboratory_id, l.code AS laboratory_code, l.name AS laboratory_name,
-                   l.status AS laboratory_status, l.access_requirement,
+                   l.status AS laboratory_status, l.access_requirement, l.responsible_person,
+                   ''::TEXT AS model, NULL::TEXT AS purchased_on, NULL::TEXT AS accepted_on,
                    '实际设备操作者须分别满足所用设备的资格要求' AS qualification_requirement
             FROM laboratories l
             UNION ALL
             SELECT 'equipment', e.id, e.code, e.name, l.location, e.purpose, e.status,
-                   l.id, l.code, l.name, l.status, l.access_requirement, e.qualification_requirement
+                   l.id, l.code, l.name, l.status, l.access_requirement, e.responsible_person,
+                   e.model, e.purchased_on::TEXT, e.accepted_on::TEXT, e.qualification_requirement
             FROM equipment e JOIN laboratories l ON l.id=e.laboratory_id
         ), target AS (
             SELECT *, COALESCE(NULLIF($3, '')::date,
@@ -85,6 +87,8 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
             resource["laboratory"]["code"] = row["laboratory_code"].as<std::string>();
             resource["laboratory"]["name"] = row["laboratory_name"].as<std::string>();
             resource["laboratory"]["status"] = row["laboratory_status"].as<std::string>();
+            for (const auto key : {"responsible_person", "model", "purchased_on", "accepted_on"})
+                resource[key] = row[key].isNull() ? Json::Value() : Json::Value(row[key].as<std::string>());
             body["conditions"]["laboratory_access"] = row["access_requirement"].as<std::string>();
             body["conditions"]["equipment_qualification"] = row["qualification_requirement"].as<std::string>();
             body["date"] = row["day"].as<std::string>();

@@ -14,6 +14,10 @@ export interface Resource {
   location: string
   purpose: string
   status: ResourceStatus
+  responsible_person?: string | null
+  model?: string | null
+  purchased_on?: string | null
+  accepted_on?: string | null
   laboratory: LaboratoryOption & { status: ResourceStatus }
 }
 

@@ -143,6 +143,24 @@ onMounted(load)
           <dd>{{ detail.resource.purpose || '未填写' }}</dd>
         </div>
         <div>
+          <dt>负责人</dt>
+          <dd>{{ detail.resource.responsible_person || '未填写' }}</dd>
+        </div>
+        <template v-if="resource.type === 'equipment'">
+          <div>
+            <dt>型号</dt>
+            <dd>{{ detail.resource.model || '未填写' }}</dd>
+          </div>
+          <div>
+            <dt>购入日期</dt>
+            <dd>{{ detail.resource.purchased_on || '未填写' }}</dd>
+          </div>
+          <div>
+            <dt>验收日期</dt>
+            <dd>{{ detail.resource.accepted_on || '未填写' }}</dd>
+          </div>
+        </template>
+        <div>
           <dt>实验室准入要求</dt>
           <dd>
             {{
