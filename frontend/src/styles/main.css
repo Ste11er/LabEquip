@@ -1481,3 +1481,34 @@ small {
   flex: 1;
   min-width: 120px;
 }
+
+.reservation-schedule.my-reservations {
+  padding: 24px 0;
+}
+.schedule-filters fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.schedule-filters label {
+  display: grid;
+  gap: 8px;
+  flex: 1;
+  min-width: 140px;
+}
+.schedule-filters input,
+.schedule-filters select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.schedule-filters select {
+  margin-top: 0;
+}
+.archive-page > .feed-tabs button {
+  flex-basis: auto;
+}

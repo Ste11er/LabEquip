@@ -10,6 +10,8 @@ import type {
   CancellationResult,
   LaboratoryReservationInput,
   LaboratoryReservation,
+  ManagedReservation,
+  ManagedReservationFilters,
 } from '../types/resources'
 
 async function request<T>(
@@ -122,4 +124,17 @@ export async function bookLaboratory(
       input,
     )
   ).reservation
+}
+
+export function managedReservations(
+  labId: string,
+  filters: ManagedReservationFilters,
+): Promise<{ timezone: 'Asia/Shanghai'; reservations: ManagedReservation[] }> {
+  const query = new URLSearchParams()
+  if (filters.date) query.set('date', filters.date)
+  if (filters.equipmentId) query.set('equipment_id', filters.equipmentId)
+  if (filters.status) query.set('status', filters.status)
+  return request(
+    `/admin/labs/${encodeURIComponent(labId)}/reservations${query.size ? '?' + query : ''}`,
+  )
 }

@@ -8,6 +8,7 @@ import {
   listLaboratories,
   resourceDetail,
   bookLaboratory,
+  managedReservations,
   searchResources,
 } from '../src/api/resources.ts'
 
@@ -260,4 +261,39 @@ test('room booking surfaces denied participants, conflicts and uncertain outcome
   }
   await assert.rejects(bookLaboratory(input), /刷新时段确认状态/)
   assert.equal(calls, 1)
+})
+
+test('managed reservation query combines filters and keeps empty filters out of the URL', async () => {
+  const calls: [unknown, RequestInit | undefined][] = []
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init])
+    return Response.json({ timezone: 'Asia/Shanghai', reservations: [] })
+  }
+  await managedReservations('7', {
+    date: '2030-06-01',
+    equipmentId: '5',
+    status: 'cancelled',
+  })
+  await managedReservations('7', { date: '', equipmentId: '', status: '' })
+  assert.equal(
+    calls[0][0],
+    '/api/admin/labs/7/reservations?date=2030-06-01&equipment_id=5&status=cancelled',
+  )
+  assert.equal(calls[1][0], '/api/admin/labs/7/reservations')
+  for (const [, init] of calls) {
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.body, undefined)
+  }
+})
+test('management permission and database failures never become an empty schedule', async () => {
+  for (const status of [400, 401, 403, 503]) {
+    globalThis.fetch = async () =>
+      Response.json({ message: `查询错误 ${status}` }, { status })
+    await assert.rejects(
+      managedReservations('7', { date: '', equipmentId: '', status: '' }),
+      new RegExp(`查询错误 ${status}`),
+    )
+  }
 })

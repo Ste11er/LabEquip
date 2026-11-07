@@ -3,9 +3,7 @@ export interface LaboratoryOption {
   code: string
   name: string
 }
-
 export type ResourceStatus = 'active' | 'disabled'
-
 export interface Resource {
   type: 'laboratory' | 'equipment'
   id: string
@@ -20,12 +18,10 @@ export interface Resource {
   accepted_on?: string | null
   laboratory: LaboratoryOption & { status: ResourceStatus }
 }
-
 export interface ResourceFilters {
   laboratoryId: string
   name: string
 }
-
 export interface ResourceSlot {
   start_minute: number
   end_minute: number
@@ -35,30 +31,23 @@ export interface ResourceSlot {
   selectable: boolean
   reason: string
 }
-
 export interface ResourceDetail {
   resource: Resource
-  conditions: {
-    laboratory_access: string
-    equipment_qualification: string
-  }
+  conditions: { laboratory_access: string; equipment_qualification: string }
   date: string
   timezone: 'Asia/Shanghai'
   slots: ResourceSlot[]
 }
-
 export interface EquipmentReservationInput {
   equipment_id: string
   date: string
   start_minute: number
   end_minute: number
 }
-
 export interface EquipmentReservation extends EquipmentReservationInput {
   id: string
   status: 'confirmed'
 }
-
 export interface MyReservation {
   purpose?: string
   participants?: ReservationParticipant[]
@@ -85,7 +74,6 @@ export interface MyReservation {
     cancelled_at: string | null
   } | null
 }
-
 export interface CancellationNotification {
   reservation_id: string
   resource_name: string
@@ -95,18 +83,15 @@ export interface CancellationNotification {
   reason: string
   cancelled_at: string | null
 }
-
 export interface MyReservationsResult {
   timezone: 'Asia/Shanghai'
   reservations: MyReservation[]
   notifications: CancellationNotification[]
 }
-
 export interface CancellationResult {
   message: string
   reservation: { id: string; status: 'cancelled' }
 }
-
 export interface ReservationParticipantInput {
   role: 'student' | 'teacher'
   account: string
@@ -130,4 +115,17 @@ export interface LaboratoryReservation extends Omit<
   id: string
   status: 'confirmed'
   participants: ReservationParticipant[]
+}
+export interface ManagedReservation extends MyReservation {
+  owner: {
+    id: string
+    role: 'student' | 'teacher'
+    account: string
+    name: string
+  }
+}
+export interface ManagedReservationFilters {
+  date: string
+  equipmentId: string
+  status: '' | 'confirmed' | 'cancelled'
 }
