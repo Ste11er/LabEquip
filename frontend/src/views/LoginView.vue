@@ -220,6 +220,7 @@ onMounted(async () => {
         v-else-if="
           currentView === 'reservations' && user.role !== 'administrator'
         "
+        :user="user"
       />
       <ResourceArchivesView
         v-else-if="

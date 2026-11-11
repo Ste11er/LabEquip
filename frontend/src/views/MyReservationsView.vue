@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
+import UsageRegistration from './UsageRegistration.vue'
 import {
   cancelReservation,
   myReservation,
   myReservations,
 } from '../api/resources'
 import type { MyReservation, MyReservationsResult } from '../types/resources'
+import type { AuthenticatedUser } from '../types/auth'
+
+defineProps<{ user: AuthenticatedUser }>()
 
 const result = ref<MyReservationsResult | null>(null)
 const loading = ref(true)
@@ -20,6 +24,7 @@ const cancelReason = ref('')
 const cancelError = ref('')
 const cancelling = ref(false)
 const cancellationNotice = ref('')
+const registering = ref(false)
 const sources = {
   user: '本人取消',
   administrator: '管理员取消',
@@ -53,6 +58,22 @@ async function openReservation(id: string) {
       error instanceof Error ? error.message : '预约详情查询失败。'
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function refreshAfterUsage() {
+  const id = selected.value?.id
+  if (!id) return
+  try {
+    const [list, detail] = await Promise.all([
+      myReservations(),
+      myReservation(id),
+    ])
+    result.value = list
+    if (selected.value?.id === id) selected.value = detail
+  } catch (error) {
+    detailError.value =
+      error instanceof Error ? error.message : '预约状态刷新失败，请稍后重试。'
   }
 }
 
@@ -96,7 +117,7 @@ onMounted(refresh)
     <header>
       <h2 id="my-reservations-heading">我的预约与处理结果</h2>
       <button
-        :disabled="loading || detailLoading || cancelling"
+        :disabled="loading || detailLoading || cancelling || registering"
         @click="refresh"
       >
         刷新记录
@@ -131,7 +152,7 @@ onMounted(refresh)
             <p>原因：{{ notice.reason || '取消原因未记录' }}</p>
             <p>取消时间：{{ notice.cancelled_at || '未记录' }}（北京时间）</p>
             <button
-              :disabled="detailLoading"
+              :disabled="detailLoading || registering"
               @click="openReservation(notice.reservation_id)"
             >
               查看关联预约 #{{ notice.reservation_id }}
@@ -163,7 +184,7 @@ onMounted(refresh)
               <tr v-for="item in result.reservations" :key="item.id">
                 <th scope="row">
                   <button
-                    :disabled="detailLoading"
+                    :disabled="detailLoading || registering"
                     @click="openReservation(item.id)"
                   >
                     查看预约 #{{ item.id }}
@@ -181,7 +202,7 @@ onMounted(refresh)
                   <button
                     v-if="item.can_cancel"
                     class="cancel-link"
-                    :disabled="detailLoading || cancelling"
+                    :disabled="detailLoading || cancelling || registering"
                     :aria-label="`取消预约 #${item.id}`"
                     @click="beginCancel(item)"
                   >
@@ -273,7 +294,7 @@ onMounted(refresh)
       <button
         v-if="selected.can_cancel"
         class="cancel-link"
-        :disabled="cancelling"
+        :disabled="cancelling || registering"
         @click="beginCancel(selected)"
       >
         取消这项预约
@@ -296,7 +317,13 @@ onMounted(refresh)
           }}（北京时间）
         </p>
       </template>
-      <button @click="selected = null">收起详情</button>
+      <UsageRegistration
+        :reservation="selected"
+        :user="user"
+        @registered="refreshAfterUsage"
+        @busy="registering = $event"
+      />
+      <button :disabled="registering" @click="selected = null">收起详情</button>
     </section>
     <dialog
       ref="cancelDialog"

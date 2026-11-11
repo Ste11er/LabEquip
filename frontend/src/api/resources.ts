@@ -13,11 +13,27 @@ import type {
   ManagedReservation,
   ManagedReservationFilters,
 } from '../types/resources'
+import type { UsageInput, UsageRecord } from '../types/usage'
+
+const submissionErrors = {
+  booking: {
+    network: '预约提交结果暂无法确认，请刷新时段确认状态，勿重复提交。',
+    response: '预约响应无效，请刷新时段确认状态，勿重复提交。',
+  },
+  cancellation: {
+    network: '取消结果暂无法确认，请刷新本人预约确认状态，勿重复操作。',
+    response: '取消响应无效，请刷新本人预约确认状态，勿重复操作。',
+  },
+  usage: {
+    network: '登记结果暂无法确认，请读取登记记录后再操作。',
+    response: '登记响应无效，请读取登记记录确认结果。',
+  },
+}
 
 async function request<T>(
   path: string,
   body?: object,
-  operation: 'booking' | 'cancellation' = 'booking',
+  operation: keyof typeof submissionErrors = 'booking',
 ): Promise<T> {
   let response: Response
   try {
@@ -33,9 +49,7 @@ async function request<T>(
     throw new Error(
       body === undefined
         ? '暂时无法连接资源服务，请稍后重试。'
-        : operation === 'cancellation'
-          ? '取消结果暂无法确认，请刷新本人预约确认状态，勿重复操作。'
-          : '预约提交结果暂无法确认，请刷新时段确认状态，勿重复提交。',
+        : submissionErrors[operation].network,
     )
   }
   let data
@@ -45,9 +59,7 @@ async function request<T>(
     throw new Error(
       body === undefined
         ? '资源服务返回无效响应，请稍后重试。'
-        : operation === 'cancellation'
-          ? '取消响应无效，请刷新本人预约确认状态，勿重复操作。'
-          : '预约响应无效，请刷新时段确认状态，勿重复提交。',
+        : submissionErrors[operation].response,
     )
   }
   if (!response.ok) {
@@ -112,6 +124,27 @@ export function cancelReservation(
     `/reservations/${encodeURIComponent(id)}/cancel`,
     { reason },
     'cancellation',
+  )
+}
+
+export async function reservationUsage(
+  id: string,
+): Promise<UsageRecord | null> {
+  return (
+    await request<{ usage: UsageRecord | null }>(
+      `/reservations/${encodeURIComponent(id)}/usage`,
+    )
+  ).usage
+}
+
+export function registerUsage(
+  id: string,
+  input: UsageInput,
+): Promise<{ message: string; usage: UsageRecord }> {
+  return request(
+    `/reservations/${encodeURIComponent(id)}/usage`,
+    input,
+    'usage',
   )
 }
 
