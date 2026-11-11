@@ -21,7 +21,7 @@ EXP/
 │   ├── CMakeLists.txt
 │   └── CMakePresets.json
 ├── md/                 # 实验报告 Markdown
-└── compose.yaml        # PostgreSQL 开发环境
+└── database/           # 数据库结构、演示数据与账号工具
 ```
 
 前端按页面、请求和数据类型组织。后端随着业务加入服务与数据库访问代码；业务规则放在服务中，控制器负责读取请求和构造响应。
@@ -38,20 +38,94 @@ Drogon 所需系统开发库包括 OpenSSL、JsonCpp、UUID、zlib 和 PostgreSQ
 sudo apt install build-essential cmake git pkg-config libssl-dev libjsoncpp-dev uuid-dev zlib1g-dev libpq-dev
 ```
 
-在 `EXP/backend` 中启动后端：
+### 环境变量
+
+在 `EXP` 目录准备本地配置。已有 `.env` 时，下面的命令会保留它。
+
+```sh
+test -e .env || cp .env.example .env
+```
+
+如果 `LAB_AUTH_SECRET` 为空，运行 `openssl rand -hex 32`，把输出填到 `.env` 的 `LAB_AUTH_SECRET=` 后面。后端和认证适配服务共用这个值。
+
+在 `EXP` 目录运行认证适配服务或数据库脚本前，先按当前 shell 加载 `.env`。后端的启动命令见[启动后端与前端](#启动后端与前端)。
+
+fish 使用下面的命令，将 `.env` 中的 `KEY=value` 转成 fish 的导出语法。数据库连接字符串外层的引号要保留在 `.env` 里。
+
+```fish
+source (string replace -rf '^([A-Z_][A-Z0-9_]*)=(.*)$' 'set -gx $1 $2' < .env | psub)
+```
+
+Bash 使用下面的命令。
 
 ```bash
 set -a
-source ../.env
+source .env
 set +a
-cmake --preset dev
-cmake --build --preset dev --parallel 2
-./build/dev/lab_backend
 ```
 
-后端监听 `http://127.0.0.1:8080`。健康检查：
+### 数据库
+
+开发环境复用 DataGrip 连接的本机 PostgreSQL 实例。当前实例由 `stella` 用户运行，数据目录为 `~/pgdata`，连接地址为 `127.0.0.1:55432`。先检查实例是否正在运行。
+
+```sh
+pg_isready -h 127.0.0.1 -p 55432
+```
+
+如果没有响应，用数据目录的所有者账号启动已有实例，再检查端口。
+
+```sh
+pg_ctl -D "$HOME/pgdata" -l "$HOME/pgdata/server.log" start
+pg_isready -h 127.0.0.1 -p 55432
+```
+
+首次在该实例配置项目时，通过本机套接字连接 PostgreSQL 管理员 `postgres`，创建项目账号和独立数据库。若两者已存在，直接使用 `.env` 中的连接信息。
+
+```sh
+createuser -h /tmp -p 55432 -U postgres --pwprompt lab_dev
+createdb -h /tmp -p 55432 -U postgres --owner=lab_dev lab_equipment
+```
+
+把刚设定的数据库密码填入 `.env` 的 `LAB_DATABASE_URL`。如果现有实例使用不同的端口、库名或账号，也在这个连接字符串中修改对应值。
+
+```dotenv
+LAB_DATABASE_URL='host=127.0.0.1 port=55432 dbname=lab_equipment user=lab_dev password=你的数据库密码'
+```
+
+回到 `EXP`，重新[加载环境变量](#环境变量)，用项目账号应用表结构。已有项目数据库也用这条命令更新结构。
+
+```sh
+psql "$LAB_DATABASE_URL" -v ON_ERROR_STOP=1 -f database/schema.sql
+```
+
+### 启动后端与前端
+
+数据库启动后，进入 `EXP/backend`。首次启动或修改后端代码后，先编译。
+
+```sh
+cmake --preset dev
+cmake --build --preset dev --parallel 2
+```
+
+在同一个 `EXP/backend` 终端加载上一级的 `.env` 并启动后端。fish 使用下面的命令。
+
+```fish
+source (string replace -rf '^([A-Z_][A-Z0-9_]*)=(.*)$' 'set -gx $1 $2' < ../.env | psub)
+and ./build/dev/lab_backend
+```
+
+Bash 使用下面的命令。
 
 ```bash
+(
+  set -a
+  source ../.env && exec ./build/dev/lab_backend
+)
+```
+
+后端监听 `http://127.0.0.1:8080`。保持后端终端运行，在另一个终端检查 HTTP 服务。
+
+```sh
 curl http://127.0.0.1:8080/api/health
 ```
 
@@ -60,6 +134,8 @@ curl http://127.0.0.1:8080/api/health
 ```json
 {"service":"lab-equipment-api","status":"ok"}
 ```
+
+健康检查只表示 HTTP 服务正常。学生登录还需要 PostgreSQL 和本机认证适配服务均可用。
 
 在另一个终端进入 `EXP/frontend`：
 
@@ -70,30 +146,6 @@ npm run dev
 
 访问 `http://127.0.0.1:5173`。开发服务器将 `/api` 请求转发到后端。需要调整后端地址时，将前端 `.env.example` 复制为 `.env.local` 后修改 `API_PROXY_TARGET`。
 
-## 数据库
-
-安装 Docker Compose 插件后，在 `EXP` 中运行：
-
-```bash
-cp .env.example .env
-docker compose up -d database
-```
-
-数据库名 `lab_equipment`，开发账号 `lab_dev`，密码见 `.env`，端口为 `127.0.0.1:5432`。数据保存在 Compose 卷中。停止服务使用 `docker compose stop`。
-
-在 `.env` 中填写随机生成的 `LAB_AUTH_SECRET`（可运行 `openssl rand -hex 32` 生成）。该值由后端和本机认证适配服务共享，不填写到前端环境变量。
-
-新数据库首次初始化会执行 `database/schema.sql`。已有数据库需在 `EXP` 中应用最新结构；结构更新保留已有实验室及管理关系，补充资源资料、使用条件、按日期的开放安排和预约占用表：
-
-```bash
-set -a
-source .env
-set +a
-psql "$LAB_DATABASE_URL" -v ON_ERROR_STOP=1 -f database/schema.sql
-```
-
-健康检查只表示 HTTP 服务正常；学生登录还需要 PostgreSQL 和本机认证适配服务均可用。
-
 ## 学生登录
 
 在 `EXP` 中安装固定版本的 ZZU.Py，要求 Python 3.11+：
@@ -103,12 +155,9 @@ python3 -m venv auth-adapter/.venv
 auth-adapter/.venv/bin/pip install -r auth-adapter/requirements.txt
 ```
 
-在独立终端中从 `EXP` 启动认证适配服务：
+在独立终端中进入 `EXP`，[加载环境变量](#环境变量)后启动认证适配服务。
 
-```bash
-set -a
-source .env
-set +a
+```sh
 auth-adapter/.venv/bin/python auth-adapter/service.py
 ```
 
@@ -122,7 +171,7 @@ auth-adapter/.venv/bin/python auth-adapter/service.py
 
 ## 教师与管理员登录
 
-PB-01 使用数据库预建的本地账号。先按“数据库”部分应用 `schema.sql` 并加载 `.env`，再从 `EXP` 中运行账号预建工具：
+PB-01 使用数据库预建的本地账号。按[数据库](#数据库)部分准备数据库，在 `EXP` 中[加载环境变量](#环境变量)后运行账号预建工具。
 
 ```bash
 python3 database/create_local_account.py --account teacher01 --name '教师姓名' --role teacher
@@ -151,7 +200,7 @@ PB-04 在登录后的页面展示场地和设备列表。选择实验室、输�
 
 师生可查询所有实验室，包括关闭或停用资源；管理员也可只读查询全部资源，管理操作仍受所属实验室限制。查询接口见 [接口说明](docs/api.md)。
 
-可选演示数据包括三个实验室、两台分属不同实验室的同名示波器、一台停用显微镜，以及关闭实验室内的正常设备。加载 `.env` 后，在 `EXP` 中执行：
+可选演示数据包括三个实验室、两台分属不同实验室的同名示波器、一台停用显微镜，以及关闭实验室内的正常设备。在 `EXP` 中[加载环境变量](#环境变量)后导入。
 
 ```bash
 psql "$LAB_DATABASE_URL" -v ON_ERROR_STOP=1 -f database/seed.sql
@@ -212,6 +261,16 @@ PB-06 为学生和教师提供“我的预约”入口，显示本人整室、�
 在“实验室”入口选择管理实验室，再打开“预约安排”。可组合筛选日期、设备和状态；日期留空显示所有日期，设备筛选也包含相关整室预约。记录按日期、开始时间和编号倒序展示，电脑使用表格，手机使用卡片。
 
 列表显示预约资源、负责人姓名与身份、时间、状态及取消信息；详情另显示整室用途和参与者。取消来源、原因和时间与本人记录一致，刷新时重新读取。无匹配记录与服务失败分别提示。管理查询权限按每次请求的当前角色和管理关系判断，管理入口为只读查询。
+
+## 到场与使用登记
+
+在“我的预约”中打开一项预约详情，进入“到场与开始使用”。负责人自动计入到场人员，勾选其他已到场参与者，填写北京时间的实际开始时间。整室预约可添加本次使用的设备并逐项选择到场操作者，单台设备预约使用负责人作为操作者。
+
+确认登记后，页面显示已保存的实际开始时间、登记人、到场人员及设备操作记录。刷新或重新打开预约可读取原记录。取消、未来、过期预约及停用资源会显示限制原因；权限失效时显示服务端提示。提交结果无法确认时，页面先读取原记录，用户可通过“读取登记记录”继续核对。
+
+T-015 提供登记和查询接口，T-016 提供对应页面。使用前应用最新 `database/schema.sql`。请求格式及返回值见[接口说明](docs/api.md#到场与使用登记pb-07t-015)。
+
+开始使用时重新检查当前身份、每名到场人员的实验室准入、各设备操作者自己的资格和资源运行状态。登记限定在预约时段内，实际开始时间按北京时间记录。单个预约只登记一次，已取消、已过期或必要条件失效时拒绝登记；成功登记后保存独立使用记录及人员快照。
 
 ## 实验室与设备档案
 

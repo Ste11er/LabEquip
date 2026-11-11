@@ -609,3 +609,150 @@ BEGIN
 EXCEPTION WHEN exclusion_violation THEN
     RETURN QUERY SELECT 409,'预约时段已被占用，请刷新后重新选择。',NULL::BIGINT,NULL::JSONB;
 END; $$;
+
+ALTER TABLE usage_records
+    ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS recorded_by JSONB,
+    ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]',
+    ADD COLUMN IF NOT EXISTS operators JSONB NOT NULL DEFAULT '[]';
+
+CREATE OR REPLACE FUNCTION usage_record_details(p_reservation BIGINT)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object(
+        'id', u.id::TEXT, 'reservation_id', u.reservation_id::TEXT,
+        'started_at', to_char(u.started_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
+        'recorded_at', to_char(u.recorded_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
+        'recorded_by', u.recorded_by, 'participants', u.participants, 'operators', u.operators
+    ) FROM usage_records u WHERE u.reservation_id=p_reservation;
+$$;
+
+CREATE OR REPLACE FUNCTION start_reservation_usage(
+    p_reservation BIGINT, p_role TEXT, p_user BIGINT, data JSONB
+) RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    target_lab BIGINT;
+    booking reservations%ROWTYPE;
+    owner JSONB;
+    person JSONB;
+    people JSONB := '[]';
+    operators JSONB := '[]';
+    person_name TEXT;
+    person_account TEXT;
+    person_id BIGINT;
+    device equipment%ROWTYPE;
+    actual_start TIMESTAMPTZ;
+    observed_at TIMESTAMPTZ;
+    booking_start TIMESTAMPTZ;
+    booking_end TIMESTAMPTZ;
+BEGIN
+    SELECT COALESCE(b.laboratory_id,e.laboratory_id) INTO target_lab
+    FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
+    WHERE b.id=p_reservation AND
+        ((p_role='student' AND b.student_id=p_user) OR
+         (p_role='teacher' AND b.local_account_id=p_user));
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('http_status',404,'message','未找到本人的该预约记录。');
+    END IF;
+    -- Use the same laboratory-first lock order as reservation and permission changes.
+    PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
+    SELECT * INTO booking FROM reservations b WHERE b.id=p_reservation FOR UPDATE;
+    IF booking.status<>'confirmed' THEN
+        RETURN jsonb_build_object('http_status',409,'message','已取消的预约不能开始使用。');
+    END IF;
+    IF EXISTS(SELECT 1 FROM usage_records WHERE reservation_id=p_reservation) THEN
+        RETURN jsonb_build_object('http_status',409,'message','该预约已登记使用，请查询原记录。');
+    END IF;
+    IF jsonb_typeof(data->'participants') IS DISTINCT FROM 'array' OR
+       jsonb_typeof(data->'operators') IS DISTINCT FROM 'array' THEN
+        RETURN jsonb_build_object('http_status',400,'message','请提交到场人员和设备操作者列表。');
+    END IF;
+    observed_at := clock_timestamp();
+    booking_start := (booking.booking_date+booking.start_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai';
+    booking_end := (booking.booking_date+booking.end_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai';
+    IF observed_at<booking_start OR observed_at>=booking_end THEN
+        RETURN jsonb_build_object('http_status',409,'message','请在预约时段内登记开始使用。');
+    END IF;
+    actual_start := observed_at;
+    IF data ? 'started_at' THEN
+        IF jsonb_typeof(data->'started_at') IS DISTINCT FROM 'string' OR
+           data->>'started_at' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$' THEN
+            RETURN jsonb_build_object('http_status',400,'message','实际开始时间格式应为 YYYY-MM-DD HH:MM:SS（北京时间）。');
+        END IF;
+        actual_start := (data->>'started_at')::TIMESTAMP AT TIME ZONE 'Asia/Shanghai';
+        IF actual_start<booking_start OR actual_start>=booking_end OR actual_start>observed_at THEN
+            RETURN jsonb_build_object('http_status',400,'message','实际开始时间须在预约时段内，且不能晚于当前时间。');
+        END IF;
+    END IF;
+    IF EXISTS(SELECT 1 FROM laboratories WHERE id=target_lab AND status<>'active') OR
+       EXISTS(SELECT 1 FROM equipment WHERE status<>'active' AND
+           (id=booking.equipment_id OR (booking.laboratory_id IS NOT NULL AND laboratory_id=target_lab))) THEN
+        RETURN jsonb_build_object('http_status',409,'message','实验室已关闭或预约范围内有停用设备。');
+    END IF;
+    owner := jsonb_build_object('role',p_role,'id',p_user::TEXT);
+    FOR person IN SELECT value FROM jsonb_array_elements(jsonb_build_array(owner)||(data->'participants')) LOOP
+        IF jsonb_typeof(person) IS DISTINCT FROM 'object' OR
+           jsonb_typeof(person->'id') IS DISTINCT FROM 'string' OR
+           person->>'id' !~ '^[1-9][0-9]{0,17}$' OR
+           COALESCE(person->>'role','') NOT IN ('student','teacher') THEN
+            RETURN jsonb_build_object('http_status',400,'message','到场人员须提供有效身份和本地编号。');
+        END IF;
+        person_id := (person->>'id')::BIGINT;
+        IF NOT (person->>'role'=p_role AND person_id=p_user) AND
+           NOT booking.participants @> jsonb_build_array(jsonb_build_object('role',person->>'role','id',person_id::TEXT)) THEN
+            RETURN jsonb_build_object('http_status',403,'message','到场人员须来自该预约登记的负责人及参与者。');
+        END IF;
+        IF person->>'role'='student' THEN
+            SELECT name,campus_id INTO person_name,person_account FROM students WHERE id=person_id FOR SHARE;
+        ELSE
+            SELECT name,account INTO person_name,person_account FROM local_accounts WHERE id=person_id AND role='teacher' FOR SHARE;
+        END IF;
+        IF NOT FOUND OR NOT has_laboratory_admission(target_lab,person) THEN
+            RETURN jsonb_build_object('http_status',403,'message','到场人员身份或实验室准入已失效。');
+        END IF;
+        person := jsonb_build_object('role',person->>'role','id',person_id::TEXT,'account',person_account,'name',person_name);
+        IF NOT people @> jsonb_build_array(person) THEN
+            people := people||jsonb_build_array(person);
+        END IF;
+        IF person->>'role'=p_role AND person_id=p_user THEN owner := person; END IF;
+    END LOOP;
+    FOR person IN SELECT value FROM jsonb_array_elements(data->'operators') LOOP
+        IF jsonb_typeof(person) IS DISTINCT FROM 'object' OR
+           jsonb_typeof(person->'equipment_id') IS DISTINCT FROM 'string' OR
+           person->>'equipment_id' !~ '^[1-9][0-9]{0,17}$' OR
+           jsonb_typeof(person->'id') IS DISTINCT FROM 'string' OR
+           person->>'id' !~ '^[1-9][0-9]{0,17}$' OR
+           COALESCE(person->>'role','') NOT IN ('student','teacher') THEN
+            RETURN jsonb_build_object('http_status',400,'message','请填写设备编号和实际操作者身份。');
+        END IF;
+        SELECT * INTO device FROM equipment WHERE id=(person->>'equipment_id')::BIGINT AND
+            ((booking.equipment_id IS NOT NULL AND id=booking.equipment_id) OR
+             (booking.laboratory_id IS NOT NULL AND laboratory_id=target_lab));
+        IF NOT FOUND THEN
+            RETURN jsonb_build_object('http_status',403,'message','操作者登记的设备不在本次预约范围内。');
+        END IF;
+        SELECT value INTO person FROM jsonb_array_elements(people) value
+        WHERE value->>'role'=person->>'role' AND value->>'id'=person->>'id';
+        IF NOT FOUND THEN
+            RETURN jsonb_build_object('http_status',403,'message','设备操作者须已登记到场。');
+        END IF;
+        IF btrim(device.qualification_requirement)<>'' AND NOT EXISTS(
+            SELECT 1 FROM equipment_qualifications q WHERE (q.equipment_id=device.id OR q.category_id=device.category_id) AND
+                ((person->>'role'='student' AND q.student_id::TEXT=person->>'id') OR
+                 (person->>'role'='teacher' AND q.local_account_id::TEXT=person->>'id'))
+        ) THEN
+            RETURN jsonb_build_object('http_status',403,'message','实际操作者缺少该设备或所属类别的使用资格。');
+        END IF;
+        person := person||jsonb_build_object('equipment_id',device.id::TEXT,'equipment_code',device.code,'equipment_name',device.name);
+        IF NOT operators @> jsonb_build_array(person) THEN operators := operators||jsonb_build_array(person); END IF;
+    END LOOP;
+    IF booking.equipment_id IS NOT NULL AND NOT operators @>
+        jsonb_build_array(jsonb_build_object('equipment_id',booking.equipment_id::TEXT,'role',p_role,'id',p_user::TEXT)) THEN
+        RETURN jsonb_build_object('http_status',400,'message','单台设备预约须登记负责人为实际操作者。');
+    END IF;
+    INSERT INTO usage_records(reservation_id,started_at,recorded_at,recorded_by,participants,operators)
+    VALUES(p_reservation,actual_start,observed_at,owner,people,operators);
+    RETURN jsonb_build_object('http_status',201,'message','已登记开始使用。','usage',usage_record_details(p_reservation));
+EXCEPTION
+    WHEN check_violation OR invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range THEN
+        RETURN jsonb_build_object('http_status',400,'message','请检查人员、设备和实际开始时间。');
+END; $$;

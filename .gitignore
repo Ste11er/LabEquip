@@ -16,3 +16,4 @@ backend/CMakeUserPresets.json
 *.log
 auth-adapter/.venv/
 **/__pycache__/
+/md

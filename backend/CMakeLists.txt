@@ -27,6 +27,7 @@ add_executable(lab_backend
     src/controllers/ResourceController.cc
     src/controllers/ReservationController.cc
     src/controllers/StudentAuthController.cc
+    src/controllers/UsageController.cc
     src/services/PasswordVerifier.cc
     src/services/ResourceAvailability.cc
 )

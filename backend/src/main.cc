@@ -3,6 +3,7 @@
 #include "controllers/ResourceController.h"
 #include "controllers/ReservationController.h"
 #include "controllers/StudentAuthController.h"
+#include "controllers/UsageController.h"
 
 #include <drogon/drogon.h>
 #include <cstdlib>
@@ -25,6 +26,7 @@ int main()
     lab::registerArchiveController(database);
     lab::registerResourceController(database);
     lab::registerReservationController(database);
+    lab::registerUsageController(database);
     drogon::app().enableSession(3600, drogon::Cookie::SameSite::kStrict, "LAB_SESSION")
         .addListener("127.0.0.1", 8080).run();
 }

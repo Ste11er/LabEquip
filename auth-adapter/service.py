@@ -6,9 +6,11 @@ import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from httpx2 import HTTPError
 from loguru import logger
 from zzupy.app import CASClient
 from zzupy.exception import LoginError, NetworkError, OperationError, ParsingError
+from zzupy.model.auth import PersonalInfoModel
 
 logger.disable("zzupy")
 
@@ -19,8 +21,20 @@ class AuthError(Exception):
         self.message = message
 
 
+class CampusCASClient(CASClient):
+    def get_identity(self):
+        response = self._client.get(
+            self.PERSONAL_INFO_URL, headers={"X-Id-Token": self._require_user_token()}
+        )
+        response.raise_for_status()
+        profile = PersonalInfoModel.model_validate(response.json())
+        if profile.code != 0:
+            raise OperationError()
+        return profile.data.attributes
+
+
 class AuthService:
-    def __init__(self, factory=CASClient, ttl=300):
+    def __init__(self, factory=CampusCASClient, ttl=300):
         self.factory = factory
         self.ttl = ttl
         self.pending = {}
@@ -43,12 +57,12 @@ class AuthService:
     @staticmethod
     def identity(client):
         client.login()
-        info = client.get_user_info()
-        if not info.uid or not info.name:
+        info = client.get_identity()
+        if not info.user_uid or not info.user_name:
             raise AuthError(502, "校园认证未返回完整身份信息。")
-        if not any(word in info.student_type for word in ("学生", "本科", "研究生", "硕士", "博士")):
+        if not any(word in info.identity_type_name for word in ("学生", "本科", "研究生", "硕士", "博士")):
             raise AuthError(403, "此入口仅供学生使用。")
-        return {"status": "authenticated", "campus_id": info.uid, "name": info.name}
+        return {"status": "authenticated", "campus_id": info.user_uid, "name": info.user_name}
 
     def login(self, account, password):
         client = self.factory(account, password)
@@ -102,7 +116,7 @@ class AuthService:
             return exc.status, {"message": exc.message}
         except LoginError:
             return 401, {"message": "账号、密码或验证码验证失败，请重新登录。"}
-        except (NetworkError, OperationError, ParsingError):
+        except (NetworkError, OperationError, ParsingError, HTTPError, ValueError):
             return 503, {"message": "校园认证暂不可用，请稍后重新登录。"}
 
 
@@ -120,9 +134,11 @@ def make_handler(service, secret):
                 if not 0 < length <= 16384:
                     raise ValueError
                 data = json.loads(self.rfile.read(length))
+            except ValueError:
+                self.reply(400, {"message": "请求格式错误。"})
+                return
+            try:
                 status, payload = service.dispatch(self.path, data)
-            except (ValueError, UnicodeError):
-                status, payload = 400, {"message": "请求格式错误。"}
             except Exception:
                 # Never expose upstream exceptions, request bodies or credentials.
                 status, payload = 503, {"message": "校园认证暂不可用，请重新登录。"}
