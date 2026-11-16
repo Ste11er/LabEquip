@@ -22,6 +22,11 @@ export interface UsageRecord {
   id: string
   reservation_id: string
   started_at: string
+  status: 'in_progress' | 'pending_acceptance' | 'rectification' | 'completed'
+  ended_at: string | null
+  submitted_at: string | null
+  submitted_by: UsagePerson | null
+  end_checks: EndChecks | null
   recorded_at: string | null
   recorded_by: UsagePerson | null
   participants: UsagePerson[]
@@ -30,4 +35,59 @@ export interface UsageRecord {
     equipment_code: string
     equipment_name: string
   })[]
+}
+
+export interface CheckItem {
+  id: string
+  label: string
+  kind: 'text' | 'boolean'
+  required: boolean
+  photo_required: boolean
+}
+
+export interface UsageChecklist {
+  revision: number
+  items: CheckItem[]
+}
+
+export interface CheckAnswer {
+  id: string
+  value: string | boolean | null
+  attachment_ids: string[]
+}
+
+export interface EndChecks {
+  checklist_revision: number
+  equipment_condition: string
+  environment_restoration: string
+  anomalies: string
+  item_handover: string
+  attachment_ids: string[]
+  checks: (CheckItem & CheckAnswer)[]
+}
+
+export interface HandoverInput extends Omit<EndChecks, 'checks'> {
+  ended_at: string
+  checks: CheckAnswer[]
+}
+
+export interface UsageAttachment {
+  id: string
+  name: string
+  content_type: 'image/png' | 'image/jpeg'
+  size: number
+  uploaded_by: UsagePerson
+  uploaded_at: string
+}
+
+export interface HandoverOverview {
+  usage: UsageRecord
+  checklist: UsageChecklist
+  attachments: UsageAttachment[]
+}
+
+export interface PhotoInput {
+  name: string
+  content_type: UsageAttachment['content_type']
+  data_base64: string
 }

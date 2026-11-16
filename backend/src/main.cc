@@ -4,6 +4,7 @@
 #include "controllers/ReservationController.h"
 #include "controllers/StudentAuthController.h"
 #include "controllers/UsageController.h"
+#include "controllers/HandoverController.h"
 
 #include <drogon/drogon.h>
 #include <cstdlib>
@@ -27,6 +28,8 @@ int main()
     lab::registerResourceController(database);
     lab::registerReservationController(database);
     lab::registerUsageController(database);
+    lab::registerHandoverController(database);
     drogon::app().enableSession(3600, drogon::Cookie::SameSite::kStrict, "LAB_SESSION")
+        .setClientMaxBodySize(8 * 1024 * 1024)
         .addListener("127.0.0.1", 8080).run();
 }

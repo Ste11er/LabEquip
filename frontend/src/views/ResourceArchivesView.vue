@@ -10,13 +10,19 @@ import type {
 import type { ManagedLab } from '../types/auth'
 import ResourceConditionsView from './ResourceConditionsView.vue'
 import ReservationScheduleView from './ReservationScheduleView.vue'
+import UsageChecklistView from './UsageChecklistView.vue'
 
 const props = defineProps<{ laboratories: ManagedLab[]; accountId: string }>()
 const emit = defineEmits<{ updated: [] }>()
 const labId = ref('')
 const data = ref<Archives | null>(null)
 const tab = ref<
-  'laboratory' | 'equipment' | 'conditions' | 'schedule' | 'history'
+  | 'laboratory'
+  | 'equipment'
+  | 'conditions'
+  | 'schedule'
+  | 'checklist'
+  | 'history'
 >('laboratory')
 const workspaceBusy = ref(false)
 const busy = ref(false)
@@ -225,6 +231,13 @@ onMounted(() => {
           预约安排
         </button>
         <button
+          :aria-pressed="tab === 'checklist'"
+          :disabled="busy || workspaceBusy"
+          @click="tab = 'checklist'"
+        >
+          结束检查项
+        </button>
+        <button
           :aria-pressed="tab === 'history'"
           :disabled="busy || workspaceBusy"
           @click="tab = 'history'"
@@ -343,6 +356,12 @@ onMounted(() => {
         :key="labId"
         :lab-id="labId"
         :equipment="data.equipment"
+        @busy="workspaceBusy = $event"
+      />
+      <UsageChecklistView
+        v-else-if="tab === 'checklist'"
+        :key="labId"
+        :lab-id="labId"
         @busy="workspaceBusy = $event"
       />
       <div v-else>

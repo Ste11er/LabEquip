@@ -614,7 +614,13 @@ ALTER TABLE usage_records
     ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS recorded_by JSONB,
     ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]',
-    ADD COLUMN IF NOT EXISTS operators JSONB NOT NULL DEFAULT '[]';
+    ADD COLUMN IF NOT EXISTS operators JSONB NOT NULL DEFAULT '[]',
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'in_progress'
+        CHECK (status IN ('in_progress','pending_acceptance','rectification','completed')),
+    ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS submitted_by JSONB,
+    ADD COLUMN IF NOT EXISTS end_checks JSONB;
 
 CREATE OR REPLACE FUNCTION usage_record_details(p_reservation BIGINT)
 RETURNS JSONB LANGUAGE sql STABLE AS $$
@@ -622,7 +628,10 @@ RETURNS JSONB LANGUAGE sql STABLE AS $$
         'id', u.id::TEXT, 'reservation_id', u.reservation_id::TEXT,
         'started_at', to_char(u.started_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
         'recorded_at', to_char(u.recorded_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
-        'recorded_by', u.recorded_by, 'participants', u.participants, 'operators', u.operators
+        'recorded_by', u.recorded_by, 'participants', u.participants, 'operators', u.operators,
+        'status', u.status, 'ended_at', to_char(u.ended_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
+        'submitted_at', to_char(u.submitted_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
+        'submitted_by', u.submitted_by, 'end_checks', u.end_checks
     ) FROM usage_records u WHERE u.reservation_id=p_reservation;
 $$;
 
@@ -755,4 +764,218 @@ BEGIN
 EXCEPTION
     WHEN check_violation OR invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range THEN
         RETURN jsonb_build_object('http_status',400,'message','请检查人员、设备和实际开始时间。');
+END; $$;
+
+CREATE TABLE IF NOT EXISTS usage_checklists (
+    laboratory_id BIGINT PRIMARY KEY REFERENCES laboratories(id),
+    revision INTEGER NOT NULL,
+    items JSONB NOT NULL,
+    updated_by BIGINT NOT NULL REFERENCES local_accounts(id),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE TABLE IF NOT EXISTS usage_attachments (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usage_id BIGINT NOT NULL REFERENCES usage_records(id),
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('image/png','image/jpeg')),
+    content BYTEA NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 5242880),
+    uploaded_by JSONB NOT NULL,
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION usage_checklist(p_lab BIGINT) RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object('revision',COALESCE(c.revision,0),'items',COALESCE(c.items,'[]'::jsonb))
+    FROM laboratories l LEFT JOIN usage_checklists c ON c.laboratory_id=l.id WHERE l.id=p_lab;
+$$;
+
+CREATE OR REPLACE FUNCTION configure_usage_checklist(p_admin BIGINT,p_lab BIGINT,p_save BOOLEAN,data JSONB)
+RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    current_config JSONB;
+    item JSONB;
+    items JSONB := '[]';
+    keys TEXT[] := '{}';
+BEGIN
+    PERFORM id FROM laboratories WHERE id=p_lab FOR UPDATE;
+    IF NOT EXISTS(SELECT 1 FROM local_accounts a JOIN administrator_labs m ON m.account_id=a.id
+                  WHERE a.id=p_admin AND a.role='administrator' AND m.lab_id=p_lab) THEN
+        RETURN jsonb_build_object('http_status',403,'message','无权维护该实验室的检查项。');
+    END IF;
+    current_config := usage_checklist(p_lab);
+    IF NOT p_save THEN RETURN jsonb_build_object('http_status',200,'checklist',current_config); END IF;
+    IF jsonb_typeof(data->'revision') IS DISTINCT FROM 'number' OR data->>'revision' !~ '^[0-9]+$' OR
+       jsonb_typeof(data->'items') IS DISTINCT FROM 'array' THEN
+        RETURN jsonb_build_object('http_status',400,'message','请提供检查项版本和列表。');
+    END IF;
+    IF data->'revision' <> current_config->'revision' THEN
+        RETURN jsonb_build_object('http_status',409,'message','检查项已更新，请重新读取配置。');
+    END IF;
+    IF jsonb_array_length(data->'items')>50 THEN
+        RETURN jsonb_build_object('http_status',400,'message','每个实验室最多配置 50 项检查。');
+    END IF;
+    FOR item IN SELECT value FROM jsonb_array_elements(data->'items') LOOP
+        IF jsonb_typeof(item) IS DISTINCT FROM 'object' OR
+           jsonb_typeof(item->'id') IS DISTINCT FROM 'string' OR item->>'id' !~ '^[A-Za-z0-9_-]{1,64}$' OR
+           jsonb_typeof(item->'label') IS DISTINCT FROM 'string' OR btrim(item->>'label')='' OR length(item->>'label')>200 OR
+           COALESCE(item->>'kind','') NOT IN ('text','boolean') OR
+           jsonb_typeof(item->'required') IS DISTINCT FROM 'boolean' OR
+           jsonb_typeof(item->'photo_required') IS DISTINCT FROM 'boolean' OR item->>'id'=ANY(keys) THEN
+            RETURN jsonb_build_object('http_status',400,'message','检查项须有唯一编号、名称、类型和必填及照片设置。');
+        END IF;
+        keys := array_append(keys,item->>'id');
+        items := items||jsonb_build_array(jsonb_build_object('id',item->>'id','label',btrim(item->>'label'),
+            'kind',item->>'kind','required',item->'required','photo_required',item->'photo_required'));
+    END LOOP;
+    INSERT INTO usage_checklists(laboratory_id,revision,items,updated_by)
+    VALUES(p_lab,(current_config->>'revision')::INTEGER+1,items,p_admin)
+    ON CONFLICT(laboratory_id) DO UPDATE SET revision=EXCLUDED.revision,items=EXCLUDED.items,
+        updated_by=p_admin,updated_at=clock_timestamp();
+    RETURN jsonb_build_object('http_status',200,'message','检查项已保存。','checklist',usage_checklist(p_lab));
+END; $$;
+
+CREATE OR REPLACE FUNCTION usage_attachment_details(p_usage BIGINT) RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('id',a.id::TEXT,'name',a.name,'content_type',a.content_type,
+        'size',octet_length(a.content),'uploaded_by',a.uploaded_by,
+        'uploaded_at',to_char(a.uploaded_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ORDER BY a.id),'[]')
+    FROM usage_attachments a WHERE a.usage_id=p_usage;
+$$;
+
+CREATE OR REPLACE FUNCTION usage_handover(p_reservation BIGINT,p_role TEXT,p_user BIGINT,operation TEXT,data JSONB)
+RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    booking reservations%ROWTYPE;
+    used usage_records%ROWTYPE;
+    target_lab BIGINT;
+    owner JSONB;
+    config JSONB;
+    item JSONB;
+    answer JSONB;
+    checks JSONB := '[]';
+    attachment JSONB;
+    attachment_id BIGINT;
+    photo_ids JSONB;
+    content BYTEA;
+    actual_end TIMESTAMPTZ;
+    observed_at TIMESTAMPTZ;
+    field TEXT;
+    keys TEXT[] := '{}';
+    can_manage BOOLEAN;
+BEGIN
+    SELECT * INTO booking FROM reservations WHERE id=p_reservation;
+    IF NOT FOUND THEN RETURN jsonb_build_object('http_status',404,'message','未找到该使用记录。'); END IF;
+    target_lab := COALESCE(booking.laboratory_id,(SELECT laboratory_id FROM equipment WHERE id=booking.equipment_id));
+    -- Configuration, start and end submissions serialize on the laboratory before the reservation.
+    PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
+    SELECT * INTO booking FROM reservations WHERE id=p_reservation FOR UPDATE;
+    can_manage := p_role='administrator' AND EXISTS(SELECT 1 FROM local_accounts a JOIN administrator_labs m ON m.account_id=a.id
+        WHERE a.id=p_user AND a.role='administrator' AND m.lab_id=target_lab);
+    IF NOT COALESCE((p_role='student' AND booking.student_id=p_user AND EXISTS(SELECT 1 FROM students WHERE id=p_user)) OR
+            (p_role='teacher' AND booking.local_account_id=p_user AND EXISTS(SELECT 1 FROM local_accounts WHERE id=p_user AND role='teacher')),false) THEN
+        IF operation<>'overview' OR NOT can_manage THEN
+            RETURN jsonb_build_object('http_status',CASE WHEN p_role='administrator' THEN 403 ELSE 404 END,'message','无权访问该使用记录。');
+        END IF;
+    END IF;
+    SELECT * INTO used FROM usage_records WHERE reservation_id=p_reservation FOR UPDATE;
+    IF NOT FOUND THEN RETURN jsonb_build_object('http_status',409,'message','请先登记开始使用。'); END IF;
+    config := usage_checklist(target_lab);
+    IF operation='overview' THEN
+        RETURN jsonb_build_object('http_status',200,'usage',usage_record_details(p_reservation),'checklist',config,
+            'attachments',usage_attachment_details(used.id));
+    END IF;
+    IF used.status<>'in_progress' THEN
+        RETURN jsonb_build_object('http_status',409,'message','结束检查已提交，请读取原记录。');
+    END IF;
+    IF p_role='student' THEN
+        SELECT jsonb_build_object('role',p_role,'id',id::TEXT,'account',campus_id,'name',name) INTO owner FROM students WHERE id=p_user;
+    ELSE
+        SELECT jsonb_build_object('role',p_role,'id',id::TEXT,'account',account,'name',name) INTO owner FROM local_accounts WHERE id=p_user;
+    END IF;
+    IF operation='attachment' THEN
+        IF jsonb_typeof(data->'name') IS DISTINCT FROM 'string' OR btrim(data->>'name')='' OR length(data->>'name')>255 OR
+           COALESCE(data->>'content_type','') NOT IN ('image/png','image/jpeg') OR
+           jsonb_typeof(data->'data_base64') IS DISTINCT FROM 'string' OR length(data->>'data_base64')>6990508 OR
+           data->>'data_base64' !~ '^[A-Za-z0-9+/]+={0,2}$' THEN
+            RETURN jsonb_build_object('http_status',400,'message','请上传不超过 5 MiB 的 PNG 或 JPEG 照片，并填写文件名。');
+        END IF;
+        content := decode(data->>'data_base64','base64');
+        IF octet_length(content) NOT BETWEEN 1 AND 5242880 OR
+           (data->>'content_type'='image/png' AND substring(content FROM 1 FOR 8)<>decode('89504e470d0a1a0a','hex')) OR
+           (data->>'content_type'='image/jpeg' AND substring(content FROM 1 FOR 3)<>decode('ffd8ff','hex')) THEN
+            RETURN jsonb_build_object('http_status',400,'message','照片格式或大小无效。');
+        END IF;
+        IF (SELECT count(*) FROM usage_attachments WHERE usage_id=used.id)>=20 THEN
+            RETURN jsonb_build_object('http_status',409,'message','每次使用最多上传 20 张照片。');
+        END IF;
+        INSERT INTO usage_attachments(usage_id,name,content_type,content,uploaded_by)
+        VALUES(used.id,btrim(data->>'name'),data->>'content_type',content,owner) RETURNING id INTO attachment_id;
+        SELECT value INTO attachment FROM jsonb_array_elements(usage_attachment_details(used.id)) WHERE value->>'id'=attachment_id::TEXT;
+        RETURN jsonb_build_object('http_status',201,'attachment',attachment);
+    END IF;
+    IF operation<>'submit' THEN RETURN jsonb_build_object('http_status',400,'message','未知结束检查操作。'); END IF;
+    IF jsonb_typeof(data->'checklist_revision') IS DISTINCT FROM 'number' OR data->>'checklist_revision' !~ '^[0-9]+$' OR
+       jsonb_typeof(data->'checks') IS DISTINCT FROM 'array' OR jsonb_typeof(data->'attachment_ids') IS DISTINCT FROM 'array' THEN
+        RETURN jsonb_build_object('http_status',400,'message','请提供检查项版本、检查回答及照片列表。');
+    END IF;
+    IF data->'checklist_revision'<>config->'revision' THEN
+        RETURN jsonb_build_object('http_status',409,'message','检查项已更新，请重新读取后填写。');
+    END IF;
+    FOREACH field IN ARRAY ARRAY['equipment_condition','environment_restoration','anomalies'] LOOP
+        IF jsonb_typeof(data->field) IS DISTINCT FROM 'string' OR btrim(data->>field)='' OR length(data->>field)>5000 THEN
+            RETURN jsonb_build_object('http_status',400,'message','设备状况、环境恢复和异常说明均须填写，无异常请填“无”。');
+        END IF;
+    END LOOP;
+    IF data ? 'item_handover' AND (jsonb_typeof(data->'item_handover') IS DISTINCT FROM 'string' OR length(data->>'item_handover')>5000) THEN
+        RETURN jsonb_build_object('http_status',400,'message','物品交接请填写文字说明。');
+    END IF;
+    IF jsonb_typeof(data->'ended_at') IS DISTINCT FROM 'string' OR
+       data->>'ended_at' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$' THEN
+        RETURN jsonb_build_object('http_status',400,'message','实际结束时间格式应为 YYYY-MM-DD HH:MM:SS（北京时间）。');
+    END IF;
+    actual_end := (data->>'ended_at')::TIMESTAMP AT TIME ZONE 'Asia/Shanghai';
+    observed_at := clock_timestamp();
+    IF actual_end<used.started_at OR actual_end>observed_at THEN
+        RETURN jsonb_build_object('http_status',400,'message','实际结束时间不能早于开始时间或晚于当前时间。');
+    END IF;
+    FOR attachment IN SELECT value FROM jsonb_array_elements(data->'attachment_ids') LOOP
+        IF jsonb_typeof(attachment) IS DISTINCT FROM 'string' OR attachment#>>'{}' !~ '^[1-9][0-9]{0,17}$' THEN
+            RETURN jsonb_build_object('http_status',400,'message','照片编号无效。');
+        END IF;
+        IF NOT EXISTS(SELECT 1 FROM usage_attachments WHERE id=(attachment#>>'{}')::BIGINT AND usage_id=used.id) THEN
+            RETURN jsonb_build_object('http_status',400,'message','照片须由本次使用记录上传。');
+        END IF;
+    END LOOP;
+    FOR answer IN SELECT value FROM jsonb_array_elements(data->'checks') LOOP
+        IF jsonb_typeof(answer) IS DISTINCT FROM 'object' OR jsonb_typeof(answer->'id') IS DISTINCT FROM 'string' OR
+           NOT EXISTS(SELECT 1 FROM jsonb_array_elements(config->'items') v WHERE v->>'id'=answer->>'id') OR answer->>'id'=ANY(keys) THEN
+            RETURN jsonb_build_object('http_status',400,'message','检查回答含未知或重复项目。');
+        END IF;
+        keys := array_append(keys,answer->>'id');
+    END LOOP;
+    FOR item IN SELECT value FROM jsonb_array_elements(config->'items') LOOP
+        SELECT value INTO answer FROM jsonb_array_elements(data->'checks') WHERE value->>'id'=item->>'id';
+        photo_ids := COALESCE(answer->'attachment_ids','[]');
+        IF jsonb_typeof(photo_ids) IS DISTINCT FROM 'array' OR NOT data->'attachment_ids' @> photo_ids THEN
+            RETURN jsonb_build_object('http_status',400,'message','检查项照片须包含在本次提交的照片列表内。');
+        END IF;
+        IF (item->>'photo_required')::BOOLEAN AND jsonb_array_length(photo_ids)=0 THEN
+            RETURN jsonb_build_object('http_status',400,'message','请补充检查项要求的照片。');
+        END IF;
+        IF answer IS NULL OR NOT answer ? 'value' OR answer->'value'='null'::jsonb THEN
+            IF (item->>'required')::BOOLEAN THEN RETURN jsonb_build_object('http_status',400,'message','请完成必填检查项。'); END IF;
+        ELSIF (item->>'kind'='text' AND (jsonb_typeof(answer->'value')<>'string' OR btrim(answer->>'value')='' OR length(answer->>'value')>5000)) OR
+              (item->>'kind'='boolean' AND jsonb_typeof(answer->'value')<>'boolean') THEN
+            RETURN jsonb_build_object('http_status',400,'message','检查回答与项目类型不符或内容为空。');
+        END IF;
+        checks := checks||jsonb_build_array(item||jsonb_build_object('value',answer->'value','attachment_ids',photo_ids));
+    END LOOP;
+    UPDATE usage_records SET status='pending_acceptance',ended_at=actual_end,submitted_at=observed_at,submitted_by=owner,
+        end_checks=jsonb_build_object('checklist_revision',config->'revision','checks',checks,
+            'equipment_condition',btrim(data->>'equipment_condition'),'environment_restoration',btrim(data->>'environment_restoration'),
+            'anomalies',btrim(data->>'anomalies'),'item_handover',COALESCE(data->>'item_handover',''),
+            'attachment_ids',data->'attachment_ids') WHERE id=used.id;
+    RETURN jsonb_build_object('http_status',200,'message','结束检查已提交，等待管理员验收。','usage',usage_record_details(p_reservation));
+EXCEPTION
+    WHEN invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range THEN
+        RETURN jsonb_build_object('http_status',400,'message','请检查时间、照片及检查回答的格式。');
 END; $$;

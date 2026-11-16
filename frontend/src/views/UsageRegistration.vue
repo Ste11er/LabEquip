@@ -15,6 +15,8 @@ import {
   usageInput,
 } from './usageRegistration'
 import type { OperatorChoice } from './usageRegistration'
+import UsageHandover from './UsageHandover.vue'
+import { usageStatusLabels } from './usageHandover'
 
 const props = defineProps<{
   reservation: MyReservation
@@ -178,6 +180,7 @@ onUnmounted(() => {
         <p class="success">
           <strong>已登记开始使用 · 记录 #{{ record.id }}</strong>
         </p>
+        <p>使用状态：{{ usageStatusLabels[record.status] }}</p>
         <dl>
           <div>
             <dt>实际开始</dt>
@@ -213,6 +216,11 @@ onUnmounted(() => {
         </ul>
         <p v-else class="muted">本次未登记设备操作。</p>
       </div>
+      <UsageHandover
+        :reservation-id="reservation.id"
+        @updated="record = $event"
+        @busy="emit('busy', $event)"
+      />
     </template>
     <template v-else-if="!loading && !loadError">
       <p v-if="blocked" class="usage-blocked" role="status">{{ blocked }}</p>

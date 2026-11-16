@@ -236,6 +236,63 @@
 
 应用最新 `database/schema.sql` 后，既有使用记录保留原编号、预约及实际开始时间，缺失的登记人、登记时间为 `null`，人员及操作者列表为空数组。
 
+## 结束检查与交接（PB-08，T-017）
+
+所有响应使用 `Cache-Control: no-store`，JSON 响应包含 `timezone: "Asia/Shanghai"`。未登录返回 401。检查项配置仅限当前数据库角色为管理员且管理对应实验室的账号；角色或管理关系撤销后立即失去权限。
+
+| 方法与路径 | 请求／响应 |
+| --- | --- |
+| `GET /api/admin/labs/{id}/usage-checklist` | 返回 `checklist: {revision, items}`，未配置时版本为 0、列表为空 |
+| `POST /api/admin/labs/{id}/usage-checklist` | 提交 `{revision, items}`，替换本实验室配置；成功返回 200 及新版本 |
+| `GET /api/reservations/{id}/handover` | 返回 `usage`、当前 `checklist` 和已上传照片的 `attachments` 元数据 |
+| `POST /api/reservations/{id}/handover/attachments` | 上传照片，成功返回 201 及 `attachment` 元数据 |
+| `GET /api/usage-attachments/{id}` | 返回照片原始字节及对应图片 Content-Type |
+| `POST /api/reservations/{id}/handover` | 提交结束检查，成功返回 200、`message` 和已保存的 `usage` |
+
+负责人按会话身份及本地 ID 读取和提交自己的记录。当前有管理权限的管理员可读取结束记录和照片，不能代替负责人上传或提交。他人记录返回 404，管理员无管理权限返回 403（照片统一返回 404）。尚未开始使用返回 409。结束提交不再要求准入、设备资格或资源正常，已开始使用即使受到撤权或停用影响也可归还。
+
+检查项配置示例。
+
+```json
+{
+  "revision":0,
+  "items":[
+    {"id":"running","label":"持续运行设备保持规定状态","kind":"boolean","required":true,"photo_required":true},
+    {"id":"keys","label":"钥匙交接情况","kind":"text","required":false,"photo_required":false}
+  ]
+}
+```
+
+每个实验室最多 50 项。`id` 为 1—64 个字母、数字、下划线或连字符，不能重复；`label` 为 1—200 字符。`kind` 为 `text` 或 `boolean`，`required` 和 `photo_required` 均为布尔值。布尔回答的 `false` 是有效记录，不代表验收通过。检查项可用于持续运行设备及按需物品交接。保存和结束提交均核对版本；旧版本返回 409，应重新读取配置和填写。配置与提交按实验室行锁串行处理。
+
+照片上传为 JSON，字段为 `name`（1—255 字符）、`content_type`（`image/png` 或 `image/jpeg`）及 `data_base64`（标准 Base64 字符串，不带 data URL 前缀）。单张最多 5 MiB，每条使用最多 20 张；服务端检查大小及文件头。原始字节保存在 PostgreSQL 的 `usage_attachments` 中，随数据库持久保存。返回的元数据包含 `id`、`name`、`content_type`、`size`、`uploaded_by`、`uploaded_at`。上传成功后保留编号；响应不确定时先读取照片列表再决定是否重试。
+
+结束提交示例。
+
+```json
+{
+  "checklist_revision":1,
+  "ended_at":"2030-06-01 10:15:00",
+  "equipment_condition":"持续运行，读数正常",
+  "environment_restoration":"台面已清理",
+  "anomalies":"无",
+  "item_handover":"钥匙已归还值班台",
+  "attachment_ids":["7"],
+  "checks":[
+    {"id":"running","value":true,"attachment_ids":["7"]},
+    {"id":"keys","value":"已归还"}
+  ]
+}
+```
+
+`equipment_condition`、`environment_restoration`、`anomalies` 为必填非空文字，每项最多 5000 字符，无异常填写“无”；`item_handover` 可省略。`checks`、`attachment_ids` 必须为数组。配置中必填项须有对应类型的回答，文字回答不能为空；非必填项可省略，快照中的回答为 `null`。要求照片的检查项必须关联至少一张本次使用上传的照片，该编号也须包含在顶层 `attachment_ids` 中。未知或重复检查项、跨使用记录的照片、缺少必填项及格式错误均返回 400。
+
+`ended_at` 使用北京时间 `YYYY-MM-DD HH:MM:SS`，不得早于实际开始或晚于服务端当前时间；可以跨天和超过预约结束时间，原预约时段不变。提交人和提交时间由服务端确定。
+
+成功提交将 `usage.status` 从 `in_progress` 改为 `pending_acceptance`，保存 `ended_at`、`submitted_at`、`submitted_by` 和 `end_checks`。`end_checks` 包含配置版本、每项当时的名称与要求、回答、照片编号和标准检查说明；后续配置变更不会改写这份快照。结束记录可通过原使用查询和本节 GET 接口读取。既有使用记录升级后默认为 `in_progress`，结束字段为 `null`。
+
+重复提交、提交后上传照片返回 409；并发提交只有一次成功。数据库失败返回 503，结束状态、时间及快照共同回滚。结果不确定时先 GET 核对原记录，不自动重发 POST。待验收不会自动完成交接、停用资源或延长预约；管理员验收和整改由 PB-09 处理。
+
 ## 管理员实验室范围
 
 | 方法与路径 | 成功响应 | 权限 |
