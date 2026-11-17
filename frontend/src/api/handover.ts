@@ -15,7 +15,10 @@ export class HandoverRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, body?: object): Promise<T> {
+export async function handoverRequest<T>(
+  path: string,
+  body?: object,
+): Promise<T> {
   let response: Response
   try {
     response = await fetch(`/api${path}`, {
@@ -29,7 +32,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
   } catch {
     throw new HandoverRequestError(
       body === undefined
-        ? '结束检查信息暂时无法读取，请重试。'
+        ? '交接信息暂时无法读取，请重试。'
         : '操作结果暂无法确认，请读取原记录后再操作。',
     )
   }
@@ -41,7 +44,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
   }
   if (!response.ok)
     throw new HandoverRequestError(
-      data.message || '结束检查操作失败。',
+      data.message || '交接操作失败。',
       response.status,
     )
   return data
@@ -49,7 +52,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
 
 export async function loadChecklist(labId: string): Promise<UsageChecklist> {
   return (
-    await request<{ checklist: UsageChecklist }>(
+    await handoverRequest<{ checklist: UsageChecklist }>(
       `/admin/labs/${encodeURIComponent(labId)}/usage-checklist`,
     )
   ).checklist
@@ -58,26 +61,29 @@ export function saveChecklist(
   labId: string,
   checklist: UsageChecklist,
 ): Promise<{ message: string; checklist: UsageChecklist }> {
-  return request(
+  return handoverRequest(
     `/admin/labs/${encodeURIComponent(labId)}/usage-checklist`,
     checklist,
   )
 }
 export function loadHandover(id: string): Promise<HandoverOverview> {
-  return request(`/reservations/${encodeURIComponent(id)}/handover`)
+  return handoverRequest(`/reservations/${encodeURIComponent(id)}/handover`)
 }
 export function submitHandover(
   id: string,
   input: HandoverInput,
 ): Promise<{ message: string; usage: UsageRecord }> {
-  return request(`/reservations/${encodeURIComponent(id)}/handover`, input)
+  return handoverRequest(
+    `/reservations/${encodeURIComponent(id)}/handover`,
+    input,
+  )
 }
 export async function uploadUsagePhoto(
   id: string,
   photo: PhotoInput,
 ): Promise<UsageAttachment> {
   return (
-    await request<{ attachment: UsageAttachment }>(
+    await handoverRequest<{ attachment: UsageAttachment }>(
       `/reservations/${encodeURIComponent(id)}/handover/attachments`,
       photo,
     )

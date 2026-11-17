@@ -13,6 +13,7 @@ import ResourceCatalog from './ResourceCatalog.vue'
 import MyReservationsView from './MyReservationsView.vue'
 import AppIcon from '../components/AppIcon.vue'
 import ResourceArchivesView from './ResourceArchivesView.vue'
+import MyRectificationsView from './MyRectificationsView.vue'
 
 const user = ref<AuthenticatedUser | null>(null)
 const mode = ref<'student' | 'local'>('student')
@@ -25,7 +26,7 @@ const checking = ref(true)
 const errorMessage = ref('')
 const labs = ref<ManagedLab[]>([])
 const currentView = ref<
-  'resources' | 'reservations' | 'management' | 'account'
+  'resources' | 'reservations' | 'management' | 'rectifications' | 'account'
 >('resources')
 const roleName = computed(() =>
   user.value?.role === 'administrator'
@@ -122,6 +123,7 @@ const navigation = computed(() => [
         label: '我的预约',
         icon: 'calendar' as const,
       },
+  { view: 'rectifications' as const, label: '我的整改', icon: 'bell' as const },
   { view: 'account' as const, label: '账户', icon: 'user' as const },
 ])
 const pageTitle = computed(
@@ -130,6 +132,7 @@ const pageTitle = computed(
       resources: '探索实验资源',
       reservations: '我的预约',
       management: '我的实验室',
+      rectifications: '我的整改',
       account: '我的账户',
     })[currentView.value],
 )
@@ -230,6 +233,7 @@ onMounted(async () => {
         :account-id="user.id"
         @updated="refreshLabs"
       />
+      <MyRectificationsView v-else-if="currentView === 'rectifications'" />
       <section
         v-else-if="currentView === 'account'"
         class="account-page"

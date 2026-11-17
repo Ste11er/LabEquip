@@ -620,7 +620,10 @@ ALTER TABLE usage_records
     ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS submitted_by JSONB,
-    ADD COLUMN IF NOT EXISTS end_checks JSONB;
+    ADD COLUMN IF NOT EXISTS end_checks JSONB,
+    ADD COLUMN IF NOT EXISTS review_revision INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS completed_by JSONB;
 
 CREATE OR REPLACE FUNCTION usage_record_details(p_reservation BIGINT)
 RETURNS JSONB LANGUAGE sql STABLE AS $$
@@ -631,7 +634,10 @@ RETURNS JSONB LANGUAGE sql STABLE AS $$
         'recorded_by', u.recorded_by, 'participants', u.participants, 'operators', u.operators,
         'status', u.status, 'ended_at', to_char(u.ended_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
         'submitted_at', to_char(u.submitted_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
-        'submitted_by', u.submitted_by, 'end_checks', u.end_checks
+        'submitted_by', u.submitted_by, 'end_checks', u.end_checks,
+        'review_revision', u.review_revision,
+        'completed_at', to_char(u.completed_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
+        'completed_by', u.completed_by
     ) FROM usage_records u WHERE u.reservation_id=p_reservation;
 $$;
 
@@ -978,4 +984,270 @@ BEGIN
 EXCEPTION
     WHEN invalid_text_representation OR datetime_field_overflow OR invalid_datetime_format OR numeric_value_out_of_range THEN
         RETURN jsonb_build_object('http_status',400,'message','请检查时间、照片及检查回答的格式。');
+END; $$;
+
+CREATE TABLE IF NOT EXISTS usage_rectifications (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usage_id BIGINT NOT NULL REFERENCES usage_records(id),
+    description TEXT NOT NULL CHECK (btrim(description)<>''),
+    assignee JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned','pending_review','resolved')),
+    result TEXT,
+    created_by JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    resolved_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS usage_review_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usage_id BIGINT NOT NULL REFERENCES usage_records(id),
+    rectification_id BIGINT REFERENCES usage_rectifications(id),
+    action TEXT NOT NULL CHECK (action IN ('accept','rectify','assign','result','recheck_pass','recheck_fail')),
+    actor JSONB NOT NULL,
+    details JSONB NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION usage_review_person(p_role TEXT,p_user BIGINT,p_lab BIGINT)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object('role',p_role,'id',id::TEXT,'account',campus_id,'name',name)
+    FROM students WHERE p_role='student' AND id=p_user
+    UNION ALL
+    SELECT jsonb_build_object('role',role,'id',id::TEXT,'account',account,'name',name)
+    FROM local_accounts WHERE id=p_user AND role=p_role AND
+        (role='teacher' OR (role='administrator' AND EXISTS(SELECT 1 FROM administrator_labs WHERE account_id=p_user AND lab_id=p_lab)));
+$$;
+
+CREATE OR REPLACE FUNCTION usage_rectification_details(p_id BIGINT)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object('id',id::TEXT,'usage_id',usage_id::TEXT,'description',description,'assignee',assignee,
+        'status',status,'result',result,'created_by',created_by,
+        'created_at',to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
+        'updated_at',to_char(updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
+        'resolved_at',to_char(resolved_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'))
+    FROM usage_rectifications WHERE id=p_id;
+$$;
+
+CREATE OR REPLACE FUNCTION usage_review_history(p_usage BIGINT,p_issue BIGINT DEFAULT NULL)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id::TEXT,'rectification_id',rectification_id::TEXT,
+        'action',action,'actor',actor,'details',details,
+        'recorded_at',to_char(recorded_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ORDER BY id),'[]')
+    FROM usage_review_events WHERE usage_id=p_usage AND (p_issue IS NULL OR rectification_id=p_issue);
+$$;
+
+CREATE OR REPLACE FUNCTION usage_review_details(p_reservation BIGINT)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object('usage',usage_record_details(p_reservation),
+        'rectifications',COALESCE((SELECT jsonb_agg(usage_rectification_details(id) ORDER BY id)
+            FROM usage_rectifications WHERE usage_id=u.id),'[]'),
+        'history',usage_review_history(u.id)) FROM usage_records u WHERE reservation_id=p_reservation;
+$$;
+
+CREATE OR REPLACE FUNCTION managed_usage_reviews(p_admin BIGINT,p_lab BIGINT,p_status TEXT)
+RETURNS JSONB LANGUAGE plpgsql STABLE AS $$
+DECLARE result JSONB;
+BEGIN
+    IF usage_review_person('administrator',p_admin,p_lab) IS NULL THEN
+        RETURN jsonb_build_object('http_status',403,'message','无权查询该实验室的验收记录。');
+    END IF;
+    IF p_status NOT IN ('','pending_acceptance','rectification','completed') THEN
+        RETURN jsonb_build_object('http_status',400,'message','验收状态无效。');
+    END IF;
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('usage',usage_record_details(b.id),
+        'resource',jsonb_build_object('id',COALESCE(b.equipment_id,b.laboratory_id)::TEXT,
+            'type',CASE WHEN b.equipment_id IS NULL THEN 'laboratory' ELSE 'equipment' END,
+            'name',COALESCE(e.name,l.name),'code',COALESCE(e.code,l.code)),
+        'can_review',b.local_account_id IS DISTINCT FROM p_admin,
+        'open_rectification_count',(SELECT count(*) FROM usage_rectifications WHERE usage_id=u.id AND status<>'resolved'))
+        ORDER BY u.submitted_at DESC,u.id DESC),'[]') INTO result
+    FROM usage_records u JOIN reservations b ON b.id=u.reservation_id
+    LEFT JOIN equipment e ON e.id=b.equipment_id JOIN laboratories l ON l.id=COALESCE(b.laboratory_id,e.laboratory_id)
+    WHERE l.id=p_lab AND u.status<>'in_progress' AND (p_status='' OR u.status=p_status);
+    RETURN jsonb_build_object('http_status',200,'handovers',result,'assignee_options',
+        (SELECT COALESCE(jsonb_agg(person ORDER BY person->>'role',person->>'account'),'[]') FROM (
+            SELECT usage_review_person('student',id,p_lab) AS person FROM students
+            UNION ALL SELECT usage_review_person(role,id,p_lab) FROM local_accounts
+        ) people WHERE person IS NOT NULL));
+END; $$;
+
+CREATE OR REPLACE FUNCTION assigned_usage_rectifications(p_role TEXT,p_user BIGINT)
+RETURNS JSONB LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    IF NOT ((p_role='student' AND EXISTS(SELECT 1 FROM students WHERE id=p_user)) OR
+            EXISTS(SELECT 1 FROM local_accounts WHERE id=p_user AND role=p_role AND role IN ('teacher','administrator'))) THEN
+        RETURN jsonb_build_object('http_status',403,'message','当前账号身份已失效。');
+    END IF;
+    RETURN jsonb_build_object('http_status',200,'rectifications',COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('rectification',usage_rectification_details(r.id),
+            'reservation_id',u.reservation_id::TEXT,'usage_status',u.status,'review_revision',u.review_revision,
+            'resource_name',COALESCE(e.name,l.name),'history',usage_review_history(u.id,r.id)) ORDER BY r.updated_at DESC,r.id DESC)
+        FROM usage_rectifications r JOIN usage_records u ON u.id=r.usage_id JOIN reservations b ON b.id=u.reservation_id
+        LEFT JOIN equipment e ON e.id=b.equipment_id JOIN laboratories l ON l.id=COALESCE(b.laboratory_id,e.laboratory_id)
+        WHERE r.assignee->>'role'=p_role AND r.assignee->>'id'=p_user::TEXT
+            AND usage_review_person(p_role,p_user,l.id) IS NOT NULL),'[]'));
+END; $$;
+
+CREATE OR REPLACE FUNCTION review_usage(
+    p_reservation BIGINT,p_lab BIGINT,p_role TEXT,p_user BIGINT,operation TEXT,data JSONB
+) RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    booking reservations%ROWTYPE;
+    used usage_records%ROWTYPE;
+    issue usage_rectifications%ROWTYPE;
+    target_lab BIGINT;
+    actor JSONB;
+    person JSONB;
+    item JSONB;
+    entries JSONB := '[]';
+    event_details JSONB;
+    issue_id BIGINT;
+    event_action TEXT;
+    observed_at TIMESTAMPTZ;
+    can_manage BOOLEAN;
+BEGIN
+    SELECT * INTO booking FROM reservations WHERE id=p_reservation;
+    IF NOT FOUND THEN RETURN jsonb_build_object('http_status',404,'message','未找到该使用记录。'); END IF;
+    target_lab := COALESCE(booking.laboratory_id,(SELECT laboratory_id FROM equipment WHERE id=booking.equipment_id));
+    IF p_lab IS NOT NULL AND p_lab<>target_lab THEN
+        RETURN jsonb_build_object('http_status',404,'message','使用记录不属于该实验室。');
+    END IF;
+    PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
+    SELECT * INTO booking FROM reservations WHERE id=p_reservation FOR UPDATE;
+    SELECT * INTO used FROM usage_records WHERE reservation_id=p_reservation FOR UPDATE;
+    actor := usage_review_person(p_role,p_user,target_lab);
+    can_manage := p_role='administrator' AND actor IS NOT NULL;
+    IF operation='overview' THEN
+        IF NOT can_manage AND NOT COALESCE(actor IS NOT NULL AND
+            ((p_role='student' AND booking.student_id=p_user) OR (p_role='teacher' AND booking.local_account_id=p_user)),false) THEN
+            RETURN jsonb_build_object('http_status',CASE WHEN p_role='administrator' THEN 403 ELSE 404 END,'message','无权读取该验收记录。');
+        END IF;
+        IF used.id IS NULL THEN RETURN jsonb_build_object('http_status',409,'message','该预约尚未登记使用。'); END IF;
+        RETURN jsonb_build_object('http_status',200,'can_review',can_manage AND booking.local_account_id IS DISTINCT FROM p_user,
+            'review',usage_review_details(p_reservation));
+    END IF;
+    IF operation='result' THEN
+        IF jsonb_typeof(data->'rectification_id') IS DISTINCT FROM 'string' OR data->>'rectification_id' !~ '^[1-9][0-9]{0,17}$' THEN
+            RETURN jsonb_build_object('http_status',400,'message','整改编号无效。');
+        END IF;
+        SELECT * INTO issue FROM usage_rectifications WHERE id=(data->>'rectification_id')::BIGINT AND usage_id=used.id FOR UPDATE;
+        IF issue.id IS NULL OR actor IS NULL OR issue.assignee->>'role'<>p_role OR issue.assignee->>'id'<>p_user::TEXT THEN
+            RETURN jsonb_build_object('http_status',404,'message','未找到分派给本人的该整改任务。');
+        END IF;
+    ELSE
+        IF NOT can_manage THEN RETURN jsonb_build_object('http_status',403,'message','仅所属实验室管理员可以验收或分派整改。'); END IF;
+        IF booking.local_account_id=p_user THEN
+            RETURN jsonb_build_object('http_status',403,'message','使用负责人不能自行验收或复查本次交接。');
+        END IF;
+    END IF;
+    IF used.id IS NULL OR used.status='in_progress' THEN
+        RETURN jsonb_build_object('http_status',409,'message','请先提交结束检查。');
+    END IF;
+    IF used.status='completed' THEN RETURN jsonb_build_object('http_status',409,'message','交接已完成，请读取原记录。'); END IF;
+    IF jsonb_typeof(data->'revision') IS DISTINCT FROM 'number' OR data->>'revision' !~ '^[0-9]+$' THEN
+        RETURN jsonb_build_object('http_status',400,'message','请提供当前验收版本。');
+    END IF;
+    IF data->'revision'<>to_jsonb(used.review_revision) THEN
+        RETURN jsonb_build_object('http_status',409,'message','验收或整改记录已更新，请重新读取。');
+    END IF;
+    observed_at := clock_timestamp();
+    IF operation='result' THEN
+        IF used.status<>'rectification' OR issue.status<>'assigned' THEN
+            RETURN jsonb_build_object('http_status',409,'message','该整改当前不接受处理结果，请读取原记录。');
+        END IF;
+        IF jsonb_typeof(data->'result') IS DISTINCT FROM 'string' OR btrim(data->>'result')='' OR length(data->>'result')>5000 THEN
+            RETURN jsonb_build_object('http_status',400,'message','请填写 1—5000 字符的整改处理结果。');
+        END IF;
+        UPDATE usage_rectifications SET status='pending_review',result=btrim(data->>'result'),updated_at=observed_at WHERE id=issue.id;
+        issue_id := issue.id;
+        event_action := 'result';
+        event_details := jsonb_build_object('result',btrim(data->>'result'));
+    ELSE
+        IF jsonb_typeof(data->'opinion') IS DISTINCT FROM 'string' OR btrim(data->>'opinion')='' OR length(data->>'opinion')>5000 THEN
+            RETURN jsonb_build_object('http_status',400,'message','请填写 1—5000 字符的验收、分派或复查意见。');
+        END IF;
+        event_details := jsonb_build_object('opinion',btrim(data->>'opinion'));
+        IF operation='accept' THEN
+            IF EXISTS(SELECT 1 FROM usage_rectifications WHERE usage_id=used.id AND status<>'resolved') THEN
+                RETURN jsonb_build_object('http_status',409,'message','关联整改尚未复查通过，不能完成交接。');
+            END IF;
+            IF used.status<>'pending_acceptance' THEN
+                RETURN jsonb_build_object('http_status',409,'message','该使用当前不在待验收状态。');
+            END IF;
+            UPDATE usage_records SET status='completed',completed_at=observed_at,completed_by=actor WHERE id=used.id;
+            event_action := 'accept';
+        ELSIF operation='rectify' THEN
+            IF jsonb_typeof(data->'issues') IS DISTINCT FROM 'array' THEN
+                RETURN jsonb_build_object('http_status',400,'message','请提供整改问题和责任人列表。');
+            END IF;
+            IF jsonb_array_length(data->'issues') NOT BETWEEN 1 AND 50 THEN
+                RETURN jsonb_build_object('http_status',400,'message','每次须分派 1—50 项整改。');
+            END IF;
+            -- Validate all assignees before creating any tasks.
+            FOR item IN SELECT value FROM jsonb_array_elements(data->'issues') LOOP
+                IF jsonb_typeof(item->'description') IS DISTINCT FROM 'string' OR btrim(item->>'description')='' OR length(item->>'description')>5000 OR
+                   jsonb_typeof(item->'assignee'->'id') IS DISTINCT FROM 'string' OR item->'assignee'->>'id' !~ '^[1-9][0-9]{0,17}$' OR
+                   COALESCE(item->'assignee'->>'role','') NOT IN ('student','teacher','administrator') THEN
+                    RETURN jsonb_build_object('http_status',400,'message','整改须填写问题及有效责任人身份。');
+                END IF;
+                person := usage_review_person(item->'assignee'->>'role',(item->'assignee'->>'id')::BIGINT,target_lab);
+                IF person IS NULL THEN RETURN jsonb_build_object('http_status',400,'message','整改责任人不存在或身份、管理范围已失效。'); END IF;
+                entries := entries||jsonb_build_array(jsonb_build_object('description',btrim(item->>'description'),'assignee',person));
+            END LOOP;
+            FOR item IN SELECT value FROM jsonb_array_elements(entries) LOOP
+                INSERT INTO usage_rectifications(usage_id,description,assignee,created_by,created_at,updated_at)
+                VALUES(used.id,item->>'description',item->'assignee',actor,observed_at,observed_at);
+            END LOOP;
+            UPDATE usage_records SET status='rectification' WHERE id=used.id;
+            event_action := 'rectify';
+            event_details := event_details||jsonb_build_object('issues',entries);
+        ELSIF operation IN ('assign','recheck') THEN
+            IF jsonb_typeof(data->'rectification_id') IS DISTINCT FROM 'string' OR data->>'rectification_id' !~ '^[1-9][0-9]{0,17}$' THEN
+                RETURN jsonb_build_object('http_status',400,'message','整改编号无效。');
+            END IF;
+            SELECT * INTO issue FROM usage_rectifications WHERE id=(data->>'rectification_id')::BIGINT AND usage_id=used.id FOR UPDATE;
+            IF issue.id IS NULL THEN RETURN jsonb_build_object('http_status',404,'message','未找到该使用关联的整改。'); END IF;
+            IF used.status<>'rectification' OR issue.status='resolved' THEN
+                RETURN jsonb_build_object('http_status',409,'message','该整改已复查通过或当前状态不允许操作。');
+            END IF;
+            issue_id := issue.id;
+            IF operation='assign' THEN
+                IF jsonb_typeof(data->'assignee'->'id') IS DISTINCT FROM 'string' OR data->'assignee'->>'id' !~ '^[1-9][0-9]{0,17}$' OR
+                   COALESCE(data->'assignee'->>'role','') NOT IN ('student','teacher','administrator') THEN
+                    RETURN jsonb_build_object('http_status',400,'message','请提供有效整改责任人。');
+                END IF;
+                person := usage_review_person(data->'assignee'->>'role',(data->'assignee'->>'id')::BIGINT,target_lab);
+                IF person IS NULL THEN RETURN jsonb_build_object('http_status',400,'message','整改责任人不存在或身份、管理范围已失效。'); END IF;
+                UPDATE usage_rectifications SET assignee=person,status='assigned',result=NULL,updated_at=observed_at WHERE id=issue.id;
+                event_action := 'assign';
+                event_details := event_details||jsonb_build_object('previous_assignee',issue.assignee,'assignee',person,'previous_result',issue.result);
+            ELSE
+                IF issue.status<>'pending_review' THEN RETURN jsonb_build_object('http_status',409,'message','请等待责任人提交处理结果后复查。'); END IF;
+                IF COALESCE(data->>'decision','') NOT IN ('pass','fail') THEN RETURN jsonb_build_object('http_status',400,'message','复查结论须为 pass 或 fail。'); END IF;
+                IF data->>'decision'='pass' THEN
+                    UPDATE usage_rectifications SET status='resolved',updated_at=observed_at,resolved_at=observed_at WHERE id=issue.id;
+                    IF NOT EXISTS(SELECT 1 FROM usage_rectifications WHERE usage_id=used.id AND status<>'resolved') THEN
+                        UPDATE usage_records SET status='completed',completed_at=observed_at,completed_by=actor WHERE id=used.id;
+                    END IF;
+                    event_action := 'recheck_pass';
+                ELSE
+                    UPDATE usage_rectifications SET status='assigned',updated_at=observed_at WHERE id=issue.id;
+                    event_action := 'recheck_fail';
+                END IF;
+                event_details := event_details||jsonb_build_object('result',issue.result,'assignee',issue.assignee);
+            END IF;
+        ELSE RETURN jsonb_build_object('http_status',400,'message','未知验收操作。'); END IF;
+    END IF;
+    UPDATE usage_records SET review_revision=review_revision+1 WHERE id=used.id;
+    INSERT INTO usage_review_events(usage_id,rectification_id,action,actor,details,recorded_at)
+    VALUES(used.id,issue_id,event_action,actor,event_details||jsonb_build_object('revision',used.review_revision+1),observed_at);
+    IF operation='result' THEN
+        RETURN jsonb_build_object('http_status',200,'message','整改结果已提交，等待管理员复查。',
+            'rectification',usage_rectification_details(issue.id),'usage_status','rectification','review_revision',used.review_revision+1);
+    END IF;
+    RETURN jsonb_build_object('http_status',200,'message','验收处理已保存。','review',usage_review_details(p_reservation));
+EXCEPTION
+    WHEN invalid_text_representation OR numeric_value_out_of_range THEN
+        RETURN jsonb_build_object('http_status',400,'message','请检查验收版本、整改及责任人编号。');
 END; $$;

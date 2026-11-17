@@ -9,6 +9,7 @@ backend/CMakeUserPresets.json
 
 # Local configuration
 .env
+.verification/
 **/.env.local
 **/.env.*.local
 .idea/

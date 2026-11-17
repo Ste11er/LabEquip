@@ -23,6 +23,9 @@ export interface UsageRecord {
   reservation_id: string
   started_at: string
   status: 'in_progress' | 'pending_acceptance' | 'rectification' | 'completed'
+  review_revision: number
+  completed_at: string | null
+  completed_by: import('./acceptance').ReviewPerson | null
   ended_at: string | null
   submitted_at: string | null
   submitted_by: UsagePerson | null

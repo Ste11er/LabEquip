@@ -293,6 +293,68 @@
 
 重复提交、提交后上传照片返回 409；并发提交只有一次成功。数据库失败返回 503，结束状态、时间及快照共同回滚。结果不确定时先 GET 核对原记录，不自动重发 POST。待验收不会自动完成交接、停用资源或延长预约；管理员验收和整改由 PB-09 处理。
 
+## 验收与整改（PB-09，T-019）
+
+| 方法与路径 | 请求／响应 |
+| --- | --- |
+| `GET /api/admin/labs/{lab}/handovers` | 返回本实验室已提交的 `handovers` 及可分派的 `assignee_options`；可用 `?status=pending_acceptance`、`rectification` 或 `completed` 筛选 |
+| `GET /api/reservations/{id}/acceptance` | 负责人或所属实验室管理员读取 `review: {usage, rectifications, history}` 及 `can_review` |
+| `POST /api/admin/labs/{lab}/handovers/{id}/review` | 管理员执行验收、分派或复查；成功返回 200、`message` 和更新后的 `review` |
+| `GET /api/rectifications/me` | 返回当前账号被分派的整改、处理历史、预约编号、资源名称、使用状态及 `review_revision` |
+| `POST /api/rectifications/{id}/result` | 责任人提交 `{revision, result}`，成功返回 200、本项 `rectification`、`usage_status` 和新 `review_revision` |
+
+所有接口要求登录，无会话为 401；响应不缓存，包含 `timezone: "Asia/Shanghai"`。管理员权限按当前角色和实验室管理关系检查，无权限为 403。师生仅能读取本人负责的完整验收记录，他人记录为 404；被分派的责任人通过本人整改接口读取其任务，不取得其他参与者或其他整改的完整使用资料。尚未登记使用的验收详情返回 409，使用中记录不进入管理员验收列表。
+
+`handovers` 每项包含 `usage`、`resource`、`can_review` 和 `open_rectification_count`，按提交时间及编号倒序。`assignee_options` 包含已登记学生、教师，以及管理本实验室的管理员，字段为 `role`、`id`、`account`、`name`。`can_review` 表示身份及管理权限允许处理，实际操作还须满足当前流程状态。管理员可读取自己曾负责的使用，但不能自行验收、分派或复查；即使教师账号后来转为管理员，仍按原负责人关联拒绝操作。
+
+所有写入须提供从 `usage.review_revision` 或本人任务中取得的整数 `revision`。同一使用的任意验收或整改操作成功后，版本加 1；旧版本返回 409，应重新读取。每次写入依次锁定实验室、预约、使用及相关整改，等待后重新检查权限和版本。
+
+正常验收通过：
+
+```json
+{"action":"accept","revision":0,"opinion":"已核对设备状况和场地恢复，验收通过"}
+```
+
+仅待验收且没有未解决整改的记录可直接通过。成功后使用状态为 `completed`，保存服务端确定的 `completed_at`、`completed_by`。已完成记录不能重复处理。
+
+要求整改并分派责任人：
+
+```json
+{
+  "action":"rectify",
+  "revision":0,
+  "opinion":"场地及线缆需整理后复查",
+  "issues":[
+    {"description":"清理台面残留物","assignee":{"role":"student","id":"1"}},
+    {"description":"整理设备线缆","assignee":{"role":"teacher","id":"8"}}
+  ]
+}
+```
+
+待验收或整改中均可新增问题，每次 1—50 项。`description` 为 1—5000 字符的非空文字，`assignee` 使用本地身份编号字符串，角色为 `student`、`teacher` 或 `administrator`。所有责任人须存在且当前身份有效，管理员还须管理本实验室；服务端保存其姓名和账号快照。任一项无效时整批不创建。
+
+每项整改包含 `id`、`usage_id`、`description`、`assignee`、`status`、`result`、`created_by`、`created_at`、`updated_at`、`resolved_at`。新任务为 `assigned`。仅当前被分派的账号可通过结果接口提交非空、最多 5000 字符的 `result`；提交后为 `pending_review`，交接仍处于整改中。重复提交或非待处理状态为 409，其他账号请求该任务为 404。这里的责任人独立于预约准入和设备操作资格。
+
+管理员重新分派：
+
+```json
+{"action":"assign","revision":2,"opinion":"由值班教师继续处理","rectification_id":"5","assignee":{"role":"teacher","id":"8"}}
+```
+
+未解决的任务可重新分派，包括待复查任务。分派后回到 `assigned`，清空当前处理结果，原责任人失去提交权限；原责任和处理结果留在历史中，新责任人须重新提交。
+
+管理员复查：
+
+```json
+{"action":"recheck","revision":4,"opinion":"残留物已清理，复查通过","rectification_id":"5","decision":"pass"}
+```
+
+`decision` 为 `pass` 或 `fail`，仅 `pending_review` 可复查。通过后该项为 `resolved`，保存复查时间；不通过回到 `assigned`，责任人可再次提交，历次结果和意见均保留。最后一项整改通过后，使用自动成为 `completed`，保存完成验收人及时间。尚有未复查通过的问题时不能完成交接。
+
+所有管理操作的 `opinion` 均为 1—5000 字符的非空文字。`rectification_id` 必须属于路径对应的使用，跨记录或不存在的编号返回 404。无效格式为 400，流程状态或版本冲突为 409，数据库失败为 503。`history` 按编号顺序返回 `id`、`rectification_id`、`action`、`actor`、`details`、`recorded_at`，动作包含 `accept`、`rectify`、`assign`、`result`、`recheck_pass`、`recheck_fail`；服务端保存操作人、版本、意见、责任人及当次处理结果，时间按北京时间输出。
+
+使用状态、整改任务及历史在同一事务提交或回滚。待验收、整改、验收通过均不改变资源运行状态、预约时段或结束检查快照；停用与维修恢复分别由 PB-10、PB-11 处理。响应不确定时先读取原记录，客户端不自动重试写入。
+
 ## 管理员实验室范围
 
 | 方法与路径 | 成功响应 | 权限 |

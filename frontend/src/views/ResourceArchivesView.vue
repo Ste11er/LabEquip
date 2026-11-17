@@ -11,6 +11,7 @@ import type { ManagedLab } from '../types/auth'
 import ResourceConditionsView from './ResourceConditionsView.vue'
 import ReservationScheduleView from './ReservationScheduleView.vue'
 import UsageChecklistView from './UsageChecklistView.vue'
+import UsageAcceptanceView from './UsageAcceptanceView.vue'
 
 const props = defineProps<{ laboratories: ManagedLab[]; accountId: string }>()
 const emit = defineEmits<{ updated: [] }>()
@@ -22,6 +23,7 @@ const tab = ref<
   | 'conditions'
   | 'schedule'
   | 'checklist'
+  | 'acceptance'
   | 'history'
 >('laboratory')
 const workspaceBusy = ref(false)
@@ -238,6 +240,13 @@ onMounted(() => {
           结束检查项
         </button>
         <button
+          :aria-pressed="tab === 'acceptance'"
+          :disabled="busy || workspaceBusy"
+          @click="tab = 'acceptance'"
+        >
+          验收与整改
+        </button>
+        <button
           :aria-pressed="tab === 'history'"
           :disabled="busy || workspaceBusy"
           @click="tab = 'history'"
@@ -360,6 +369,12 @@ onMounted(() => {
       />
       <UsageChecklistView
         v-else-if="tab === 'checklist'"
+        :key="labId"
+        :lab-id="labId"
+        @busy="workspaceBusy = $event"
+      />
+      <UsageAcceptanceView
+        v-else-if="tab === 'acceptance'"
         :key="labId"
         :lab-id="labId"
         @busy="workspaceBusy = $event"

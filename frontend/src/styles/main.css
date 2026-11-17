@@ -1794,3 +1794,120 @@ small {
 .checklist-page {
   margin: 24px 0;
 }
+
+.acceptance-page {
+  margin: 24px 0;
+}
+.my-rectifications {
+  padding: 25px 28px;
+}
+.acceptance-progress {
+  margin-top: 24px;
+}
+.acceptance-progress h4,
+.review-detail h4 {
+  margin: 0;
+  font-size: 17px;
+}
+.review-filter {
+  display: grid;
+  gap: 8px;
+  max-width: 260px;
+}
+.review-queue {
+  list-style: none;
+  padding: 0;
+  margin: 24px 0;
+}
+.review-queue > li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: start;
+  gap: 14px;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--line);
+}
+.review-queue > li > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.review-queue p {
+  margin: 6px 0;
+}
+.review-queue small {
+  display: block;
+  line-height: 1.6;
+}
+.review-queue button {
+  font-size: 13px;
+}
+.review-detail {
+  margin-top: 24px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.review-main-form {
+  margin: 22px 0;
+}
+.review-draft {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.review-issue {
+  margin-top: 20px;
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.review-issue h5 {
+  font-size: 15px;
+  margin: 0;
+}
+.review-issue p,
+.review-history p {
+  white-space: pre-wrap;
+}
+.review-issue .handover-form {
+  margin-top: 16px;
+}
+.review-reassign {
+  margin: 18px 0 0;
+}
+.review-history {
+  margin: 22px 0;
+  padding: 16px;
+  background: var(--soft);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.review-history summary,
+.review-reassign summary {
+  cursor: pointer;
+  font-weight: 650;
+  line-height: 1.6;
+}
+.review-history > ol {
+  padding-left: 22px;
+}
+.review-history > ol > li {
+  margin: 18px 0;
+  padding-left: 3px;
+}
+.review-history small {
+  display: block;
+  margin-top: 6px;
+}
+.review-history ul {
+  padding-left: 18px;
+}
+@media (max-width: 640px) {
+  .my-rectifications {
+    padding: 22px 18px;
+  }
+  .my-rectifications h2 {
+    font-size: 20px;
+  }
+}
