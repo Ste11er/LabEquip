@@ -186,7 +186,7 @@
 }
 ```
 
-通知与对应预约在同一次查询中生成，取消时间均按北京时间输出；未记录时为 `null`。接口不返回其他预约人的身份或通知。PB-06 提供本人取消；权限撤销通过 PB-03 生成系统取消记录，故障停用的处理在 PB-10 实现。
+通知与对应预约在同一次查询中生成，取消时间均按北京时间输出；未记录时为 `null`。接口不返回其他预约人的身份或通知。PB-06 提供本人取消；权限撤销和故障停用分别通过 PB-03、PB-10 生成系统取消记录。
 
 ## 到场与使用登记（PB-07，T-015）
 
@@ -354,6 +354,109 @@
 所有管理操作的 `opinion` 均为 1—5000 字符的非空文字。`rectification_id` 必须属于路径对应的使用，跨记录或不存在的编号返回 404。无效格式为 400，流程状态或版本冲突为 409，数据库失败为 503。`history` 按编号顺序返回 `id`、`rectification_id`、`action`、`actor`、`details`、`recorded_at`，动作包含 `accept`、`rectify`、`assign`、`result`、`recheck_pass`、`recheck_fail`；服务端保存操作人、版本、意见、责任人及当次处理结果，时间按北京时间输出。
 
 使用状态、整改任务及历史在同一事务提交或回滚。待验收、整改、验收通过均不改变资源运行状态、预约时段或结束检查快照；停用与维修恢复分别由 PB-10、PB-11 处理。响应不确定时先读取原记录，客户端不自动重试写入。
+
+## 故障核实与停用（PB-10，T-021）
+
+| 方法与路径 | 请求／响应 |
+| --- | --- |
+| `POST /api/faults` | 上报故障，成功返回 201、`fault`、`timezone` |
+| `GET /api/faults/me?status=` | 本人上报列表，返回 `faults`；管理员仅返回当前管理范围内本人上报的记录 |
+| `GET /api/faults/{id}` | 上报人或当前所属管理员读取详情，返回 `fault` |
+| `POST /api/faults/{id}/attachments` | 上报人补充照片，成功返回 201 和更新后的 `fault` |
+| `GET /api/fault-attachments/{id}` | 上报人或当前所属管理员下载原始 PNG／JPEG，返回对应 MIME 类型及 `X-Content-Type-Options: nosniff` |
+| `GET /api/admin/labs/{lab}/faults?status=` | 当前实验室的故障列表，返回 `faults` |
+| `GET /api/admin/labs/{lab}/faults/{id}/impact` | 停用预览，返回 `revision`、`resource_status`、`impact` |
+| `POST /api/admin/labs/{lab}/faults/{id}/verify` | 核实不成立或确认停用，返回更新后的 `fault` |
+| `POST /api/admin/labs/{lab}/faults/{id}/handling` | 记录已登记使用的线下处置，返回更新后的 `fault` |
+
+所有接口要求登录，所有响应均不缓存，JSON 响应含 `timezone: "Asia/Shanghai"`。列表 `status` 可为空、`reported`、`dismissed` 或 `confirmed`。编号均为字符串，版本为整数。详情包含 `id`、`laboratory_id`、`resource`、`reservation_id`、`description`、`reporter`、`status`、`revision`、`reported_at`、`verified_by`、`verified_at`、`verification_opinion`、`attachments`、`impacts`、`history`；时间按北京时间输出，尚未核实的核实字段为 `null`。
+
+### 上报及照片
+
+```json
+{
+  "resource_type":"equipment",
+  "resource_id":"12",
+  "reservation_id":"31",
+  "description":"运行时出现异常振动，请核实。"
+}
+```
+
+`resource_type` 为 `equipment` 或 `laboratory`，描述须为 1—5000 字符。师生须关联本人的预约，且已登记使用、状态为使用中、待验收或整改中。整室预约可上报本室或室内设备；单台设备预约可上报该设备或所属实验室。管理员仅可在当前管理范围上报，`reservation_id` 可省略；指定时须与目标资源关联。服务端读取当前身份和姓名，忽略请求中的上报人、核实人及时间。
+
+上报后为 `reported`，资源仍正常可用。照片可选，仅上报人可在核实前补充：
+
+```json
+{"name":"故障照片.png","content_type":"image/png","data_base64":"PNG原始字节的Base64"}
+```
+
+限制为 PNG／JPEG、单张不超过 5 MiB、每条故障最多 20 张；格式、签名、大小及所属关系由服务端校验。照片保存到 PostgreSQL，详情仅返回编号、名称、类型、大小及上传时间。每次补充照片递增版本，管理员须重新读取后核实。
+
+### 核实不成立
+
+```json
+{"revision":0,"decision":"dismiss","opinion":"核实为正常运转声音，不构成故障。"}
+```
+
+核实意见为 1—5000 字符。成功后状态为 `dismissed`，保存核实人、时间和意见，不改变资源、预约或使用记录；已核实记录不能重复处理。
+
+### 预览并确认停用
+
+预览响应示例：
+
+```json
+{
+  "revision":0,
+  "resource_status":"active",
+  "impact":{
+    "cancel_reservation_ids":["41","42"],
+    "retain_reservation_ids":["31"],
+    "reservations":[
+      {"id":"31","date":"2030-06-01","start_minute":540,"end_minute":600,
+       "resource_name":"数字示波器","effect":"retain","usage_id":"9","usage_status":"in_progress",
+       "owner":{"role":"student","id":"1","name":"学生姓名","account":"学号"}}
+    ]
+  },
+  "timezone":"Asia/Shanghai"
+}
+```
+
+`reservations` 包含全部受影响记录，示例省略两条待取消记录；`effect` 为 `cancel` 或 `retain`。未登记使用的预约中 `usage_id` 和 `usage_status` 为 `null`。两组编号按数字 ID 升序返回，确认时原样提交：
+
+```json
+{
+  "revision":0,
+  "decision":"disable",
+  "opinion":"核实设备故障，停用并联系负责人。",
+  "resource_status":"active",
+  "cancel_reservation_ids":["41","42"],
+  "retain_reservation_ids":["31"]
+}
+```
+
+服务端在实验室锁内重新检查当前权限、故障版本、资源状态及影响清单。未提供确认清单返回 400，状态、版本或清单变化返回 409，须重新预览并由用户确认；不自动重试。补充照片、新增或取消预约、登记实际使用均可能使原预览过期。
+
+单台设备停用只把该设备设为 `disabled`，影响对应设备和本室整室预约；关闭实验室只把实验室设为 `disabled`，影响整室及所有室内设备预约。两种操作都阻止受影响资源的新预约和开始登记，其他设备自身状态不被改写。
+
+尚未登记实际使用、且预约结束时间仍在未来的受影响记录会被取消；这也包括已到预约开始时间但尚未登记的记录。取消记录保存 `cancellation_source: "system"`、含故障编号和核实意见的原因、统一的取消时间，并通过原有本人预约接口生成站内通知。已取消或已过期且未使用的预约不被覆盖。
+
+有使用记录的预约保留；超出预约时段仍为 `in_progress` 的记录也保留并标记受影响。故障详情的 `impacts` 返回 `reservation_id`、`usage_id`、`effect`（`cancelled`／`retained`）、`handling_note`、`handled_by`、`handled_at`。已有使用详情增加 `fault_impacts`，包含 `fault_id`、`effect` 及处置字段。使用状态、时间、结束快照与验收均不因停用改写，已开始的负责人仍可提交结束检查。
+
+### 已开始使用的处置
+
+```json
+{"revision":1,"reservation_id":"31","note":"已联系负责人，停止操作并现场断电。"}
+```
+
+仅已确认故障中的 `retained` 预约可记录处置。`note` 须为 1—5000 字符，成功后递增故障版本，保存最新情况、当前管理员及时间；历次说明留在 `history`，不把处置记录当作结束交接、验收或维修恢复。
+
+### 权限、历史及事务
+
+故障详情和照片只供上报人或当前所属管理员读取；普通用户读取他人详情或照片返回 404，管理员越过当前管理范围返回 403（照片统一返回 404）。上报人的影响明细仅包含其本人的预约，不返回其他使用人的编号、身份或处置说明。管理员的影响预览包含联系负责人所需的姓名和账号，按管理范围限制。
+
+`history` 按编号顺序返回 `id`、`action`、`reservation_id`、`actor`、`details`、`recorded_at`。动作包括 `report`、`attachment`、`dismiss`、`disable`、`handling`。停用事件保留意见、原资源状态及取消／保留编号；普通用户的历史会隐藏他人预约编号和处置记录。
+
+停用、取消、影响标记与历史写入在同一事务提交；失败返回 503，全部回滚，不产生单独的通知写入。预约、开始使用与停用按实验室串行处理，并发新增预约或登记可能使原影响清单过期。参数错误返回 400，流程状态或版本冲突返回 409；响应不确定时先 GET 原记录核对。维修与恢复由 PB-11 处理，已取消预约不自动恢复。
 
 ## 管理员实验室范围
 

@@ -7,13 +7,18 @@ import type {
   ArchiveSnapshot,
   EquipmentArchive,
 } from '../types/archives'
-import type { ManagedLab } from '../types/auth'
+import type { AuthenticatedUser, ManagedLab } from '../types/auth'
+import FaultsView from './FaultsView.vue'
 import ResourceConditionsView from './ResourceConditionsView.vue'
 import ReservationScheduleView from './ReservationScheduleView.vue'
 import UsageChecklistView from './UsageChecklistView.vue'
 import UsageAcceptanceView from './UsageAcceptanceView.vue'
 
-const props = defineProps<{ laboratories: ManagedLab[]; accountId: string }>()
+const props = defineProps<{
+  laboratories: ManagedLab[]
+  accountId: string
+  user: AuthenticatedUser
+}>()
 const emit = defineEmits<{ updated: [] }>()
 const labId = ref('')
 const data = ref<Archives | null>(null)
@@ -24,6 +29,7 @@ const tab = ref<
   | 'schedule'
   | 'checklist'
   | 'acceptance'
+  | 'faults'
   | 'history'
 >('laboratory')
 const workspaceBusy = ref(false)
@@ -253,6 +259,13 @@ onMounted(() => {
         >
           变更历史
         </button>
+        <button
+          :aria-pressed="tab === 'faults'"
+          :disabled="busy || workspaceBusy"
+          @click="tab = 'faults'"
+        >
+          故障与停用
+        </button>
       </nav>
       <div v-if="tab === 'laboratory'">
         <form class="archive-form" @submit.prevent="save('laboratory')">
@@ -377,6 +390,27 @@ onMounted(() => {
         v-else-if="tab === 'acceptance'"
         :key="labId"
         :lab-id="labId"
+        @busy="workspaceBusy = $event"
+      />
+      <FaultsView
+        v-else-if="tab === 'faults'"
+        :key="labId"
+        :lab-id="labId"
+        :user="user"
+        :targets="[
+          {
+            type: 'laboratory',
+            id: labId,
+            name: data.laboratory.name,
+            code: data.laboratory.code,
+          },
+          ...data.equipment.map((item) => ({
+            type: 'equipment' as const,
+            id: item.id,
+            name: item.name,
+            code: item.code,
+          })),
+        ]"
         @busy="workspaceBusy = $event"
       />
       <div v-else>

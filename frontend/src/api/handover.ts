@@ -18,6 +18,7 @@ export class HandoverRequestError extends Error {
 export async function handoverRequest<T>(
   path: string,
   body?: object,
+  subject = '交接',
 ): Promise<T> {
   let response: Response
   try {
@@ -32,7 +33,7 @@ export async function handoverRequest<T>(
   } catch {
     throw new HandoverRequestError(
       body === undefined
-        ? '交接信息暂时无法读取，请重试。'
+        ? `${subject}信息暂时无法读取，请重试。`
         : '操作结果暂无法确认，请读取原记录后再操作。',
     )
   }
@@ -44,7 +45,7 @@ export async function handoverRequest<T>(
   }
   if (!response.ok)
     throw new HandoverRequestError(
-      data.message || '交接操作失败。',
+      data.message || `${subject}操作失败。`,
       response.status,
     )
   return data

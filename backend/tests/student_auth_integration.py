@@ -31,6 +31,7 @@ from managed_reservations import check_managed_reservations
 from usage_registration import check_usage_registration
 from usage_handover import check_usage_handover
 from usage_acceptance import check_usage_acceptance
+from resource_faults import check_resource_faults
 
 
 class Browser:
@@ -220,7 +221,9 @@ def run():
                 check_usage_registration(student_browser, psql)
                 check_usage_handover(student_browser, psql)
                 check_usage_acceptance(student_browser, psql)
+                check_resource_faults(student_browser, psql)
 
+                subprocess.run(psql + ['-c', 'DROP TABLE fault_events; DROP TABLE fault_reservation_impacts; DROP TABLE fault_attachments; DROP TABLE resource_faults'], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(psql + ["-c", "DROP TABLE usage_review_events; DROP TABLE usage_rectifications; DROP TABLE usage_attachments; DROP TABLE usage_checklists; DROP TABLE resource_archive_history; DROP TABLE usage_records"], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(psql + ["-c", "DROP TABLE laboratory_admissions; DROP TABLE equipment_qualifications"], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(psql + ["-c", "DROP TABLE reservations"], check=True, stdout=subprocess.DEVNULL)

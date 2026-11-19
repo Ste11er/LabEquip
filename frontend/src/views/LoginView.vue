@@ -14,6 +14,7 @@ import MyReservationsView from './MyReservationsView.vue'
 import AppIcon from '../components/AppIcon.vue'
 import ResourceArchivesView from './ResourceArchivesView.vue'
 import MyRectificationsView from './MyRectificationsView.vue'
+import FaultsView from './FaultsView.vue'
 
 const user = ref<AuthenticatedUser | null>(null)
 const mode = ref<'student' | 'local'>('student')
@@ -26,7 +27,12 @@ const checking = ref(true)
 const errorMessage = ref('')
 const labs = ref<ManagedLab[]>([])
 const currentView = ref<
-  'resources' | 'reservations' | 'management' | 'rectifications' | 'account'
+  | 'resources'
+  | 'reservations'
+  | 'management'
+  | 'rectifications'
+  | 'faults'
+  | 'account'
 >('resources')
 const roleName = computed(() =>
   user.value?.role === 'administrator'
@@ -124,6 +130,7 @@ const navigation = computed(() => [
         icon: 'calendar' as const,
       },
   { view: 'rectifications' as const, label: '我的整改', icon: 'bell' as const },
+  { view: 'faults' as const, label: '我的故障', icon: 'bell' as const },
   { view: 'account' as const, label: '账户', icon: 'user' as const },
 ])
 const pageTitle = computed(
@@ -133,6 +140,7 @@ const pageTitle = computed(
       reservations: '我的预约',
       management: '我的实验室',
       rectifications: '我的整改',
+      faults: '我的故障',
       account: '我的账户',
     })[currentView.value],
 )
@@ -231,9 +239,11 @@ onMounted(async () => {
         "
         :laboratories="labs"
         :account-id="user.id"
+        :user="user"
         @updated="refreshLabs"
       />
       <MyRectificationsView v-else-if="currentView === 'rectifications'" />
+      <FaultsView v-else-if="currentView === 'faults'" :user="user" />
       <section
         v-else-if="currentView === 'account'"
         class="account-page"

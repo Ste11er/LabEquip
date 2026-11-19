@@ -38,6 +38,13 @@ export interface UsageRecord {
     equipment_code: string
     equipment_name: string
   })[]
+  fault_impacts?: {
+    fault_id: string
+    effect: 'retained'
+    handling_note: string
+    handled_by: import('./acceptance').ReviewPerson | null
+    handled_at: string | null
+  }[]
 }
 
 export interface CheckItem {

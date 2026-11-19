@@ -1079,7 +1079,8 @@ small {
     border: 0;
     border-radius: 0;
     background: none;
-    min-width: 80px;
+    min-width: 0;
+    flex: 1;
     padding: 2px 8px;
     display: grid;
     justify-items: center;
@@ -1909,5 +1910,73 @@ small {
   }
   .my-rectifications h2 {
     font-size: 20px;
+  }
+}
+
+.my-faults {
+  padding: 25px 28px;
+}
+.faults-page,
+.usage-faults {
+  margin: 24px 0;
+}
+.fault-new-report,
+.fault-reconcile,
+.fault-impact-preview {
+  margin: 20px 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+}
+.fault-new-report summary,
+.usage-faults summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.fault-description,
+.fault-receipt p,
+.fault-reconcile p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fault-detail,
+.usage-faults,
+.faults-page,
+.my-faults {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fault-detail h5 {
+  font-size: 16px;
+  margin: 20px 0 12px;
+}
+.fault-receipt h5 {
+  margin-top: 0;
+}
+.handover-form .fault-confirm {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+}
+.fault-confirm input {
+  flex: 0 0 auto;
+  width: 18px;
+  min-height: 18px;
+  margin-top: 3px;
+}
+.fault-detail input[type='file'] {
+  max-width: 100%;
+}
+@media (max-width: 640px) {
+  .my-faults {
+    padding: 22px 18px;
+  }
+  .my-faults h2,
+  .faults-page h2 {
+    font-size: 20px;
+  }
+  .fault-impact-preview {
+    padding: 12px;
   }
 }

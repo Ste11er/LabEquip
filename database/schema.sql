@@ -625,6 +625,51 @@ ALTER TABLE usage_records
     ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS completed_by JSONB;
 
+CREATE TABLE IF NOT EXISTS resource_faults (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    laboratory_id BIGINT NOT NULL REFERENCES laboratories(id),
+    equipment_id BIGINT REFERENCES equipment(id),
+    reservation_id BIGINT REFERENCES reservations(id),
+    description TEXT NOT NULL CHECK (btrim(description)<>''),
+    reporter JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'reported' CHECK (status IN ('reported','dismissed','confirmed')),
+    revision INTEGER NOT NULL DEFAULT 0,
+    reported_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    verified_by JSONB,
+    verified_at TIMESTAMPTZ,
+    verification_opinion TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fault_attachments (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    fault_id BIGINT NOT NULL REFERENCES resource_faults(id),
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('image/png','image/jpeg')),
+    content BYTEA NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 5242880),
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE TABLE IF NOT EXISTS fault_reservation_impacts (
+    fault_id BIGINT NOT NULL REFERENCES resource_faults(id),
+    reservation_id BIGINT NOT NULL REFERENCES reservations(id),
+    usage_id BIGINT REFERENCES usage_records(id),
+    effect TEXT NOT NULL CHECK (effect IN ('cancelled','retained')),
+    handling_note TEXT NOT NULL DEFAULT '',
+    handled_by JSONB,
+    handled_at TIMESTAMPTZ,
+    PRIMARY KEY(fault_id,reservation_id)
+);
+
+CREATE TABLE IF NOT EXISTS fault_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    fault_id BIGINT NOT NULL REFERENCES resource_faults(id),
+    reservation_id BIGINT REFERENCES reservations(id),
+    action TEXT NOT NULL CHECK (action IN ('report','attachment','dismiss','disable','handling')),
+    actor JSONB NOT NULL,
+    details JSONB NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 CREATE OR REPLACE FUNCTION usage_record_details(p_reservation BIGINT)
 RETURNS JSONB LANGUAGE sql STABLE AS $$
     SELECT jsonb_build_object(
@@ -637,7 +682,11 @@ RETURNS JSONB LANGUAGE sql STABLE AS $$
         'submitted_by', u.submitted_by, 'end_checks', u.end_checks,
         'review_revision', u.review_revision,
         'completed_at', to_char(u.completed_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'),
-        'completed_by', u.completed_by
+        'completed_by', u.completed_by,
+        'fault_impacts', COALESCE((SELECT jsonb_agg(jsonb_build_object('fault_id',i.fault_id::TEXT,
+            'effect',i.effect,'handling_note',i.handling_note,'handled_by',i.handled_by,
+            'handled_at',to_char(i.handled_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ORDER BY i.fault_id)
+            FROM fault_reservation_impacts i WHERE i.usage_id=u.id),'[]')
     ) FROM usage_records u WHERE u.reservation_id=p_reservation;
 $$;
 
@@ -1250,4 +1299,247 @@ BEGIN
 EXCEPTION
     WHEN invalid_text_representation OR numeric_value_out_of_range THEN
         RETURN jsonb_build_object('http_status',400,'message','请检查验收版本、整改及责任人编号。');
+END; $$;
+
+CREATE OR REPLACE FUNCTION fault_details(p_fault BIGINT,p_role TEXT,p_user BIGINT)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object('id',f.id::TEXT,'laboratory_id',f.laboratory_id::TEXT,
+        'resource',jsonb_build_object('type',CASE WHEN f.equipment_id IS NULL THEN 'laboratory' ELSE 'equipment' END,
+            'id',COALESCE(f.equipment_id,f.laboratory_id)::TEXT,'code',COALESCE(e.code,l.code),
+            'name',COALESCE(e.name,l.name),'status',COALESCE(e.status,l.status),'laboratory_status',l.status),
+        'reservation_id',f.reservation_id::TEXT,'description',f.description,'reporter',f.reporter,
+        'status',f.status,'revision',f.revision,
+        'reported_at',to_char(f.reported_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
+        'verified_by',f.verified_by,'verification_opinion',f.verification_opinion,
+        'verified_at',to_char(f.verified_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
+        'attachments',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id::TEXT,'name',a.name,
+            'content_type',a.content_type,'size',octet_length(a.content),
+            'uploaded_at',to_char(a.uploaded_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ORDER BY a.id)
+            FROM fault_attachments a WHERE a.fault_id=f.id),'[]'),
+        'impacts',COALESCE((SELECT jsonb_agg(jsonb_build_object('reservation_id',i.reservation_id::TEXT,
+            'usage_id',i.usage_id::TEXT,'effect',i.effect,'handling_note',i.handling_note,'handled_by',i.handled_by,
+            'handled_at',to_char(i.handled_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ORDER BY i.reservation_id)
+            FROM fault_reservation_impacts i JOIN reservations b ON b.id=i.reservation_id WHERE i.fault_id=f.id AND
+                (p_role='administrator' OR (p_role='student' AND b.student_id=p_user) OR
+                 (p_role='teacher' AND b.local_account_id=p_user))),'[]'),
+        'history',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',h.id::TEXT,'action',h.action,
+            'reservation_id',h.reservation_id::TEXT,'actor',h.actor,
+            'details',CASE WHEN p_role='administrator' THEN h.details ELSE h.details-'cancel_reservation_ids'-'retain_reservation_ids' END,
+            'recorded_at',to_char(h.recorded_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ORDER BY h.id)
+            FROM fault_events h LEFT JOIN reservations b ON b.id=h.reservation_id WHERE h.fault_id=f.id AND
+                (h.reservation_id IS NULL OR p_role='administrator' OR (p_role='student' AND b.student_id=p_user) OR
+                 (p_role='teacher' AND b.local_account_id=p_user))),'[]'))
+    FROM resource_faults f JOIN laboratories l ON l.id=f.laboratory_id LEFT JOIN equipment e ON e.id=f.equipment_id
+    WHERE f.id=p_fault;
+$$;
+
+CREATE OR REPLACE FUNCTION fault_impact_preview(p_fault BIGINT)
+RETURNS JSONB LANGUAGE sql STABLE AS $$
+    WITH affected AS (
+        SELECT b.*,u.id AS usage_id,u.status AS usage_status,
+            CASE WHEN u.id IS NULL THEN 'cancel' ELSE 'retain' END AS effect,
+            COALESCE(e.name,l.name) AS resource_name,s.name AS student_name,s.campus_id,a.name AS account_name,a.account
+        FROM resource_faults f JOIN reservations b ON b.status='confirmed'
+        LEFT JOIN equipment e ON e.id=b.equipment_id LEFT JOIN usage_records u ON u.reservation_id=b.id
+        JOIN laboratories l ON l.id=COALESCE(b.laboratory_id,e.laboratory_id)
+        LEFT JOIN students s ON s.id=b.student_id LEFT JOIN local_accounts a ON a.id=b.local_account_id
+        WHERE f.id=p_fault AND l.id=f.laboratory_id AND
+            (f.equipment_id IS NULL OR b.laboratory_id=f.laboratory_id OR b.equipment_id=f.equipment_id) AND
+            ((b.booking_date+b.end_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'>clock_timestamp() OR u.status='in_progress')
+    )
+    SELECT jsonb_build_object('cancel_reservation_ids',COALESCE(jsonb_agg(id::TEXT ORDER BY id) FILTER(WHERE effect='cancel'),'[]'),
+        'retain_reservation_ids',COALESCE(jsonb_agg(id::TEXT ORDER BY id) FILTER(WHERE effect='retain'),'[]'),
+        'reservations',COALESCE(jsonb_agg(jsonb_build_object('id',id::TEXT,'date',booking_date,'start_minute',start_minute,
+            'end_minute',end_minute,'resource_name',resource_name,'effect',effect,'usage_id',usage_id::TEXT,'usage_status',usage_status,
+            'owner',jsonb_build_object('role',CASE WHEN student_id IS NULL THEN 'teacher' ELSE 'student' END,
+                'id',COALESCE(student_id,local_account_id)::TEXT,'name',COALESCE(student_name,account_name),
+                'account',COALESCE(campus_id,account))) ORDER BY id),'[]')) FROM affected;
+$$;
+
+CREATE OR REPLACE FUNCTION manage_fault(
+    p_fault BIGINT,p_lab BIGINT,p_role TEXT,p_user BIGINT,operation TEXT,data JSONB
+) RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    report resource_faults%ROWTYPE;
+    booking reservations%ROWTYPE;
+    target_lab BIGINT;
+    target_device BIGINT;
+    linked_booking BIGINT;
+    actor JSONB;
+    can_manage BOOLEAN;
+    is_reporter BOOLEAN;
+    impact JSONB;
+    item JSONB;
+    attachment_id BIGINT;
+    content BYTEA;
+    resource_state TEXT;
+    observed_at TIMESTAMPTZ;
+    decision TEXT;
+BEGIN
+    IF operation='create' THEN
+        IF jsonb_typeof(data->'resource_id') IS DISTINCT FROM 'string' OR data->>'resource_id' !~ '^[1-9][0-9]{0,17}$' OR
+           COALESCE(data->>'resource_type','') NOT IN ('laboratory','equipment') OR
+           jsonb_typeof(data->'description') IS DISTINCT FROM 'string' OR btrim(data->>'description')='' OR length(data->>'description')>5000 OR
+           (data ? 'reservation_id' AND (jsonb_typeof(data->'reservation_id') IS DISTINCT FROM 'string' OR data->>'reservation_id' !~ '^[1-9][0-9]{0,17}$')) THEN
+            RETURN jsonb_build_object('http_status',400,'message','请填写资源、故障描述及有效的关联预约编号。');
+        END IF;
+        IF data->>'resource_type'='equipment' THEN
+            target_device := (data->>'resource_id')::BIGINT;
+            SELECT laboratory_id INTO target_lab FROM equipment WHERE id=target_device;
+        ELSE target_lab := (data->>'resource_id')::BIGINT; END IF;
+        linked_booking := (data->>'reservation_id')::BIGINT;
+    ELSIF operation IN ('managed','mine') THEN
+        target_lab := p_lab;
+    ELSE
+        SELECT * INTO report FROM resource_faults WHERE id=p_fault;
+        IF NOT FOUND THEN RETURN jsonb_build_object('http_status',404,'message','未找到该故障记录。'); END IF;
+        target_lab := report.laboratory_id;
+        target_device := report.equipment_id;
+    END IF;
+    IF p_lab IS NOT NULL AND p_lab IS DISTINCT FROM target_lab THEN
+        RETURN jsonb_build_object('http_status',404,'message','故障记录不属于该实验室。');
+    END IF;
+    IF operation<>'mine' THEN
+        -- Fault, booking, arrival and permission writes share the laboratory-first lock order.
+        PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
+        IF NOT FOUND THEN RETURN jsonb_build_object('http_status',404,'message','未找到目标实验室或设备。'); END IF;
+    END IF;
+    actor := usage_review_person(p_role,p_user,target_lab);
+    IF actor IS NULL AND operation='mine' AND p_role='administrator' THEN
+        SELECT jsonb_build_object('role',role,'id',id::TEXT,'account',account,'name',name) INTO actor
+        FROM local_accounts WHERE id=p_user AND role='administrator';
+    END IF;
+    IF actor IS NULL THEN
+        RETURN jsonb_build_object('http_status',403,'message','当前身份或实验室管理权限已失效。');
+    END IF;
+    can_manage := p_role='administrator' AND operation<>'mine';
+    IF operation IN ('managed','mine') THEN
+        IF operation='managed' AND NOT can_manage THEN RETURN jsonb_build_object('http_status',403,'message','仅所属管理员可查看实验室故障。'); END IF;
+        IF COALESCE(data->>'status','') NOT IN ('','reported','dismissed','confirmed') THEN
+            RETURN jsonb_build_object('http_status',400,'message','故障状态筛选无效。');
+        END IF;
+        RETURN jsonb_build_object('http_status',200,'faults',COALESCE((SELECT jsonb_agg(fault_details(f.id,p_role,p_user) ORDER BY f.id DESC)
+            FROM resource_faults f WHERE (CASE WHEN operation='managed' THEN f.laboratory_id=target_lab
+                ELSE f.reporter->>'role'=p_role AND f.reporter->>'id'=p_user::TEXT END)
+            AND (COALESCE(data->>'status','')='' OR f.status=data->>'status')
+            AND (p_role<>'administrator' OR EXISTS(SELECT 1 FROM administrator_labs WHERE account_id=p_user AND lab_id=f.laboratory_id))),'[]'));
+    END IF;
+    IF operation='create' THEN
+        IF linked_booking IS NOT NULL THEN
+            SELECT * INTO booking FROM reservations WHERE id=linked_booking FOR UPDATE;
+            IF NOT FOUND OR COALESCE(booking.laboratory_id,(SELECT laboratory_id FROM equipment WHERE id=booking.equipment_id))<>target_lab OR
+                (target_device IS NOT NULL AND booking.equipment_id IS NOT NULL AND booking.equipment_id<>target_device) THEN
+                RETURN jsonb_build_object('http_status',404,'message','关联预约不包含目标资源。');
+            END IF;
+        END IF;
+        IF NOT can_manage THEN
+            IF linked_booking IS NULL OR NOT COALESCE((p_role='student' AND booking.student_id=p_user) OR
+                (p_role='teacher' AND booking.local_account_id=p_user),false) THEN
+                RETURN jsonb_build_object('http_status',404,'message','请关联本人使用中的预约。');
+            END IF;
+            IF NOT EXISTS(SELECT 1 FROM usage_records WHERE reservation_id=linked_booking AND status IN ('in_progress','pending_acceptance','rectification')) THEN
+                RETURN jsonb_build_object('http_status',409,'message','仅可在使用中或交接处理期间上报故障。');
+            END IF;
+        END IF;
+        INSERT INTO resource_faults(laboratory_id,equipment_id,reservation_id,description,reporter)
+        VALUES(target_lab,target_device,linked_booking,btrim(data->>'description'),actor) RETURNING * INTO report;
+        INSERT INTO fault_events(fault_id,action,actor,details) VALUES(report.id,'report',actor,jsonb_build_object('description',report.description));
+        RETURN jsonb_build_object('http_status',201,'fault',fault_details(report.id,p_role,p_user));
+    END IF;
+    SELECT * INTO report FROM resource_faults WHERE id=p_fault FOR UPDATE;
+    is_reporter := report.reporter->>'role'=p_role AND report.reporter->>'id'=p_user::TEXT;
+    IF NOT can_manage AND NOT is_reporter THEN RETURN jsonb_build_object('http_status',404,'message','未找到本人的该故障记录。'); END IF;
+    IF operation='overview' THEN RETURN jsonb_build_object('http_status',200,'fault',fault_details(p_fault,p_role,p_user)); END IF;
+    IF operation='attachment' THEN
+        IF NOT is_reporter THEN RETURN jsonb_build_object('http_status',403,'message','仅上报人可补充故障照片。'); END IF;
+        IF report.status<>'reported' THEN RETURN jsonb_build_object('http_status',409,'message','故障已核实，不能再补充照片。'); END IF;
+        IF jsonb_typeof(data->'name') IS DISTINCT FROM 'string' OR btrim(data->>'name')='' OR length(data->>'name')>255 OR
+            COALESCE(data->>'content_type','') NOT IN ('image/png','image/jpeg') OR
+            jsonb_typeof(data->'data_base64') IS DISTINCT FROM 'string' OR length(data->>'data_base64')>6990508 OR
+            data->>'data_base64' !~ '^[A-Za-z0-9+/]+={0,2}$' THEN
+            RETURN jsonb_build_object('http_status',400,'message','请上传不超过 5 MiB 的 PNG 或 JPEG 并填写文件名。');
+        END IF;
+        content := decode(data->>'data_base64','base64');
+        IF octet_length(content) NOT BETWEEN 1 AND 5242880 OR
+            (data->>'content_type'='image/png' AND substring(content FROM 1 FOR 8)<>decode('89504e470d0a1a0a','hex')) OR
+            (data->>'content_type'='image/jpeg' AND substring(content FROM 1 FOR 3)<>decode('ffd8ff','hex')) THEN
+            RETURN jsonb_build_object('http_status',400,'message','照片格式或大小无效。');
+        END IF;
+        IF (SELECT count(*) FROM fault_attachments WHERE fault_id=p_fault)>=20 THEN
+            RETURN jsonb_build_object('http_status',409,'message','每项故障最多上传 20 张照片。');
+        END IF;
+        INSERT INTO fault_attachments(fault_id,name,content_type,content) VALUES(p_fault,btrim(data->>'name'),data->>'content_type',content) RETURNING id INTO attachment_id;
+        UPDATE resource_faults SET revision=revision+1 WHERE id=p_fault;
+        INSERT INTO fault_events(fault_id,action,actor,details) VALUES(p_fault,'attachment',actor,jsonb_build_object('attachment_id',attachment_id::TEXT));
+        RETURN jsonb_build_object('http_status',201,'fault',fault_details(p_fault,p_role,p_user));
+    END IF;
+    IF NOT can_manage THEN RETURN jsonb_build_object('http_status',403,'message','仅所属实验室管理员可以核实、停用或记录处置。'); END IF;
+    IF operation='impact' THEN
+        IF report.status<>'reported' THEN RETURN jsonb_build_object('http_status',409,'message','故障已核实，请读取处理结果。'); END IF;
+        RETURN jsonb_build_object('http_status',200,'revision',report.revision,
+            'resource_status',CASE WHEN target_device IS NULL THEN (SELECT status FROM laboratories WHERE id=target_lab)
+                ELSE (SELECT status FROM equipment WHERE id=target_device) END,'impact',fault_impact_preview(p_fault));
+    END IF;
+    IF jsonb_typeof(data->'revision') IS DISTINCT FROM 'number' OR data->>'revision' !~ '^[0-9]+$' THEN
+        RETURN jsonb_build_object('http_status',400,'message','请提供当前故障版本。');
+    END IF;
+    IF data->'revision'<>to_jsonb(report.revision) THEN RETURN jsonb_build_object('http_status',409,'message','故障记录已更新，请重新读取。'); END IF;
+    observed_at := clock_timestamp();
+    IF operation='verify' THEN
+        IF report.status<>'reported' THEN RETURN jsonb_build_object('http_status',409,'message','故障已核实，请读取原结果。'); END IF;
+        decision := data->>'decision';
+        IF COALESCE(decision,'') NOT IN ('dismiss','disable') OR jsonb_typeof(data->'opinion') IS DISTINCT FROM 'string' OR
+            btrim(data->>'opinion')='' OR length(data->>'opinion')>5000 THEN
+            RETURN jsonb_build_object('http_status',400,'message','请选择核实结论并填写 1—5000 字符的意见。');
+        END IF;
+        IF decision='disable' THEN
+            impact := fault_impact_preview(p_fault);
+            resource_state := CASE WHEN target_device IS NULL THEN (SELECT status FROM laboratories WHERE id=target_lab)
+                ELSE (SELECT status FROM equipment WHERE id=target_device) END;
+            IF jsonb_typeof(data->'cancel_reservation_ids') IS DISTINCT FROM 'array' OR
+                jsonb_typeof(data->'retain_reservation_ids') IS DISTINCT FROM 'array' OR jsonb_typeof(data->'resource_status') IS DISTINCT FROM 'string' THEN
+                RETURN jsonb_build_object('http_status',400,'message','请先预览并确认停用影响。');
+            END IF;
+            IF data->'cancel_reservation_ids'<>impact->'cancel_reservation_ids' OR
+                data->'retain_reservation_ids'<>impact->'retain_reservation_ids' OR data->>'resource_status'<>resource_state THEN
+                RETURN jsonb_build_object('http_status',409,'message','资源状态或受影响预约已变化，请重新预览并确认。');
+            END IF;
+            IF target_device IS NULL THEN UPDATE laboratories SET status='disabled' WHERE id=target_lab;
+            ELSE UPDATE equipment SET status='disabled' WHERE id=target_device; END IF;
+            FOR item IN SELECT value FROM jsonb_array_elements(impact->'cancel_reservation_ids') LOOP
+                linked_booking := (item#>>'{}')::BIGINT;
+                UPDATE reservations SET status='cancelled',cancellation_source='system',
+                    cancellation_reason='故障 #'||p_fault||'：'||btrim(data->>'opinion'),cancelled_at=observed_at WHERE id=linked_booking;
+                INSERT INTO fault_reservation_impacts(fault_id,reservation_id,effect) VALUES(p_fault,linked_booking,'cancelled');
+            END LOOP;
+            FOR item IN SELECT value FROM jsonb_array_elements(impact->'retain_reservation_ids') LOOP
+                linked_booking := (item#>>'{}')::BIGINT;
+                INSERT INTO fault_reservation_impacts(fault_id,reservation_id,usage_id,effect)
+                SELECT p_fault,linked_booking,id,'retained' FROM usage_records WHERE reservation_id=linked_booking;
+            END LOOP;
+        END IF;
+        UPDATE resource_faults SET status=CASE WHEN decision='dismiss' THEN 'dismissed' ELSE 'confirmed' END,
+            revision=revision+1,verified_by=actor,verified_at=observed_at,verification_opinion=btrim(data->>'opinion') WHERE id=p_fault;
+        INSERT INTO fault_events(fault_id,action,actor,details,recorded_at)
+        VALUES(p_fault,CASE WHEN decision='dismiss' THEN 'dismiss' ELSE 'disable' END,actor,
+            jsonb_build_object('opinion',btrim(data->>'opinion'))||CASE WHEN decision='disable' THEN
+                jsonb_build_object('previous_status',resource_state,'cancel_reservation_ids',impact->'cancel_reservation_ids',
+                    'retain_reservation_ids',impact->'retain_reservation_ids') ELSE '{}'::jsonb END,observed_at);
+    ELSIF operation='handling' THEN
+        IF report.status<>'confirmed' THEN RETURN jsonb_build_object('http_status',409,'message','请先核实并停用资源。'); END IF;
+        IF jsonb_typeof(data->'reservation_id') IS DISTINCT FROM 'string' OR data->>'reservation_id' !~ '^[1-9][0-9]{0,17}$' OR
+            jsonb_typeof(data->'note') IS DISTINCT FROM 'string' OR btrim(data->>'note')='' OR length(data->>'note')>5000 THEN
+            RETURN jsonb_build_object('http_status',400,'message','请提供受影响预约及 1—5000 字符的线下处置情况。');
+        END IF;
+        linked_booking := (data->>'reservation_id')::BIGINT;
+        UPDATE fault_reservation_impacts SET handling_note=btrim(data->>'note'),handled_by=actor,handled_at=observed_at
+        WHERE fault_id=p_fault AND reservation_id=linked_booking AND effect='retained';
+        IF NOT FOUND THEN RETURN jsonb_build_object('http_status',404,'message','未找到该故障保留的使用记录。'); END IF;
+        UPDATE resource_faults SET revision=revision+1 WHERE id=p_fault;
+        INSERT INTO fault_events(fault_id,reservation_id,action,actor,details,recorded_at)
+        VALUES(p_fault,linked_booking,'handling',actor,jsonb_build_object('note',btrim(data->>'note')),observed_at);
+    ELSE RETURN jsonb_build_object('http_status',400,'message','未知故障处理操作。'); END IF;
+    RETURN jsonb_build_object('http_status',200,'fault',fault_details(p_fault,p_role,p_user));
+EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range OR invalid_parameter_value THEN
+    RETURN jsonb_build_object('http_status',400,'message','请检查故障、资源、预约编号及照片格式。');
 END; $$;

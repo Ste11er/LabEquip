@@ -16,6 +16,7 @@ import {
 } from './usageRegistration'
 import type { OperatorChoice } from './usageRegistration'
 import UsageHandover from './UsageHandover.vue'
+import UsageFaults from './UsageFaults.vue'
 import { usageStatusLabels } from './usageHandover'
 
 const props = defineProps<{
@@ -219,6 +220,13 @@ onUnmounted(() => {
       <UsageHandover
         :reservation-id="reservation.id"
         @updated="record = $event"
+        @busy="emit('busy', $event)"
+      />
+      <UsageFaults
+        :key="reservation.id"
+        :reservation="reservation"
+        :usage="record"
+        :user="user"
         @busy="emit('busy', $event)"
       />
     </template>
