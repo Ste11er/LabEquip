@@ -18,6 +18,8 @@ export const faultActionLabels = {
   dismiss: '核实不成立',
   disable: '确认停用',
   handling: '记录现场处置',
+  repair: '登记维修结果',
+  repair_review: '复查维修结果',
 }
 export const faultTargetKey = (target: FaultTarget) =>
   `${target.type}:${target.id}`

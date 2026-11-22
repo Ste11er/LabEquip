@@ -43,7 +43,14 @@ export interface FaultReport {
   impacts: FaultImpact[]
   history: {
     id: string
-    action: 'report' | 'attachment' | 'dismiss' | 'disable' | 'handling'
+    action:
+      | 'report'
+      | 'attachment'
+      | 'dismiss'
+      | 'disable'
+      | 'handling'
+      | 'repair'
+      | 'repair_review'
     reservation_id: string | null
     actor: ReviewPerson
     recorded_at: string
@@ -55,6 +62,10 @@ export interface FaultReport {
       previous_status?: ResourceStatus
       cancel_reservation_ids?: string[]
       retain_reservation_ids?: string[]
+      responsible_person?: string
+      result?: string
+      decision?: 'pass' | 'fail'
+      resource_restored?: boolean
     }
   }[]
 }

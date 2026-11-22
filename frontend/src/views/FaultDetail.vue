@@ -427,6 +427,16 @@ onUnmounted(() => emit('busy', false))
             </p>
             <p v-if="event.details.opinion">{{ event.details.opinion }}</p>
             <p v-if="event.details.note">{{ event.details.note }}</p>
+            <p v-if="event.details.responsible_person">
+              维修责任人：{{ event.details.responsible_person }}
+            </p>
+            <p v-if="event.details.result">{{ event.details.result }}</p>
+            <p v-if="event.details.decision">
+              {{
+                event.details.decision === 'pass' ? '复查通过' : '复查不通过'
+              }}
+              <span v-if="event.details.resource_restored"> · 已恢复资源</span>
+            </p>
             <p v-if="event.details.attachment_id">
               照片 #{{ event.details.attachment_id }}
             </p>
