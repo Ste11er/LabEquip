@@ -5,6 +5,8 @@ import type {
   FaultReport,
   FaultStatus,
   FaultVerification,
+  RepairInput,
+  RepairReviewInput,
 } from '../types/faults'
 import type { PhotoInput } from '../types/usage'
 
@@ -85,6 +87,36 @@ export async function recordFaultHandling(
       `/admin/labs/${encodeURIComponent(lab)}/faults/${encodeURIComponent(id)}/handling`,
       { revision, reservation_id: reservation, note },
       '故障',
+    )
+  ).fault
+}
+
+export async function recordFaultRepair(
+  lab: string,
+  id: string,
+  revision: number,
+  input: RepairInput,
+): Promise<FaultReport> {
+  return (
+    await handoverRequest<{ fault: FaultReport }>(
+      `/admin/labs/${encodeURIComponent(lab)}/faults/${encodeURIComponent(id)}/repair`,
+      { ...input, revision },
+      '维修',
+    )
+  ).fault
+}
+
+export async function reviewFaultRepair(
+  lab: string,
+  id: string,
+  revision: number,
+  input: RepairReviewInput,
+): Promise<FaultReport> {
+  return (
+    await handoverRequest<{ fault: FaultReport }>(
+      `/admin/labs/${encodeURIComponent(lab)}/faults/${encodeURIComponent(id)}/repair-review`,
+      { ...input, revision },
+      '维修复查',
     )
   ).fault
 }

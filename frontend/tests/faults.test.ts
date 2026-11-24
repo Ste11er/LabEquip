@@ -7,6 +7,8 @@ import {
   loadFault,
   previewFault,
   recordFaultHandling,
+  recordFaultRepair,
+  reviewFaultRepair,
   uploadFaultPhoto,
   verifyFault,
 } from '../src/api/faults.ts'
@@ -48,6 +50,7 @@ const fault: FaultReport = {
   verified_by: null,
   verified_at: null,
   verification_opinion: null,
+  repair: null,
   attachments: [],
   impacts: [],
   history: [],
@@ -243,4 +246,46 @@ test('conflicts and uncertain failures remain errors and never automatically res
   )
   assert.equal(calls, 2)
   await assert.rejects(() => loadFault('12'), /故障信息暂时无法读取/)
+})
+
+test('repair reviews send the displayed fault revision and use the server result for restored and blocked resources', async () => {
+  const requests: { path: string; body: unknown }[] = []
+  const response = {
+    ...fault,
+    status: 'confirmed',
+    resource: {
+      ...fault.resource,
+      status: 'active',
+      laboratory_status: 'disabled',
+    },
+    repair: { status: 'passed' },
+  }
+  globalThis.fetch = async (path, options) => {
+    requests.push({
+      path: String(path),
+      body: JSON.parse(String(options?.body)),
+    })
+    return new Response(JSON.stringify({ fault: response }))
+  }
+  await recordFaultRepair('A/B', '12', 2, {
+    responsible_person: '王工',
+    result: '已更换接头',
+  })
+  assert.deepEqual(
+    await reviewFaultRepair('A/B', '12', 3, {
+      decision: 'pass',
+      opinion: '检查通过',
+    }),
+    response,
+  )
+  assert.deepEqual(requests, [
+    {
+      path: '/api/admin/labs/A%2FB/faults/12/repair',
+      body: { responsible_person: '王工', result: '已更换接头', revision: 2 },
+    },
+    {
+      path: '/api/admin/labs/A%2FB/faults/12/repair-review',
+      body: { decision: 'pass', opinion: '检查通过', revision: 3 },
+    },
+  ])
 })

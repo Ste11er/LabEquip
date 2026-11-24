@@ -5,11 +5,18 @@ import {
   loadFault,
   previewFault,
   recordFaultHandling,
+  recordFaultRepair,
+  reviewFaultRepair,
   uploadFaultPhoto,
   verifyFault,
 } from '../api/faults'
 import type { AuthenticatedUser } from '../types/auth'
-import type { FaultPreview, FaultReport } from '../types/faults'
+import type {
+  FaultPreview,
+  FaultReport,
+  RepairInput,
+  RepairReviewInput,
+} from '../types/faults'
 import {
   faultActionLabels,
   faultClock,
@@ -19,6 +26,7 @@ import {
   isFaultReporter,
 } from './resourceFaults'
 import { photoInput, usageStatusLabels } from './usageHandover'
+import FaultRepairPanel from './FaultRepairPanel.vue'
 
 const props = defineProps<{
   id: string
@@ -117,13 +125,13 @@ async function persist(operation: () => Promise<FaultReport>, success: string) {
   } catch (cause) {
     error.value =
       cause instanceof Error ? cause.message : '操作结果暂无法确认。'
-    needsRead.value = true
     try {
       fault.value = await loadFault(props.id)
       needsRead.value = false
-      notice.value = '已读取原记录，请核对处理结果；停用操作需重新预览并确认。'
+      notice.value = '已读取最新故障详情，请核对处理结果后再操作。'
       emit('updated')
     } catch {
+      needsRead.value = true
       fault.value = null
       error.value += ' 请先读取故障详情后再操作。'
     }
@@ -131,6 +139,22 @@ async function persist(operation: () => Promise<FaultReport>, success: string) {
     saving.value = false
     emit('busy', false)
   }
+}
+function recordRepair(input: RepairInput) {
+  const current = fault.value
+  if (!current || !canManage.value) return
+  void persist(
+    () => recordFaultRepair(props.labId!, props.id, current.revision, input),
+    '维修结果已登记，等待复查。',
+  )
+}
+function reviewRepair(input: RepairReviewInput) {
+  const current = fault.value
+  if (!current || !canManage.value) return
+  void persist(
+    () => reviewFaultRepair(props.labId!, props.id, current.revision, input),
+    input.decision === 'pass' ? '已保存复查通过。' : '已退回重新维修。',
+  )
 }
 function verify() {
   if (!fault.value || !canManage.value || busy.value || needsRead.value) return
@@ -361,6 +385,14 @@ onUnmounted(() => emit('busy', false))
           </button>
         </fieldset>
       </form>
+      <FaultRepairPanel
+        v-if="fault.status === 'confirmed'"
+        :fault="fault"
+        :can-manage="canManage"
+        :busy="busy"
+        @repair="recordRepair"
+        @review="reviewRepair"
+      />
       <section
         v-if="fault.impacts.length"
         class="fault-impacts"

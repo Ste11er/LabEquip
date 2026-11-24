@@ -9,6 +9,16 @@ export interface FaultTarget {
   name: string
 }
 export type FaultStatus = 'reported' | 'dismissed' | 'confirmed'
+export interface FaultRepair {
+  responsible_person: string
+  result: string
+  status: 'pending_review' | 'rejected' | 'passed'
+  recorded_by: ReviewPerson
+  recorded_at: string
+  reviewed_by: ReviewPerson | null
+  reviewed_at: string | null
+  review_opinion: string | null
+}
 export interface FaultImpact {
   reservation_id: string
   usage_id: string | null
@@ -33,6 +43,7 @@ export interface FaultReport {
   verified_by: ReviewPerson | null
   verified_at: string | null
   verification_opinion: string | null
+  repair: FaultRepair | null
   attachments: {
     id: string
     name: string
@@ -106,3 +117,13 @@ export type FaultVerification = {
       retain_reservation_ids: string[]
     }
 )
+
+export interface RepairInput {
+  responsible_person: string
+  result: string
+}
+
+export interface RepairReviewInput {
+  decision: 'pass' | 'fail'
+  opinion: string
+}

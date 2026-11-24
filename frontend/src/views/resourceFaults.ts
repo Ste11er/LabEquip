@@ -10,7 +10,12 @@ import type {
 export const faultStatusLabels = {
   reported: '待核实',
   dismissed: '核实不成立',
-  confirmed: '已确认停用',
+  confirmed: '故障已确认',
+}
+export const faultRepairStatusLabels = {
+  pending_review: '待复查',
+  rejected: '复查不通过',
+  passed: '复查通过',
 }
 export const faultActionLabels = {
   report: '上报故障',
@@ -48,9 +53,10 @@ export function faultInput(
     ...(id ? { reservation_id: id } : {}),
   }
 }
-export function faultText(value: string, label: string): string {
+export function faultText(value: string, label: string, max = 5000): string {
   const text = value.trim()
-  if (!text || text.length > 5000) throw new Error(`${label}须为 1—5000 字符。`)
+  if (!text || text.length > max)
+    throw new Error(`${label}须为 1—${max} 字符。`)
   return text
 }
 export function faultVerification(

@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { faultReports } from '../api/faults'
 import type { AuthenticatedUser } from '../types/auth'
 import type { FaultReport, FaultStatus, FaultTarget } from '../types/faults'
-import { faultStatusLabels } from './resourceFaults'
+import { faultRepairStatusLabels, faultStatusLabels } from './resourceFaults'
 import FaultReportForm from './FaultReportForm.vue'
 import FaultDetail from './FaultDetail.vue'
 
@@ -58,7 +58,7 @@ onUnmounted(() => emit('busy', false))
         <p class="muted">
           {{
             labId
-              ? '核实所属实验室的故障，确认停用影响并记录处置。'
+              ? '核实故障、处理停用影响并复查维修结果。'
               : '从本人预约详情中上报，查看核实结果和处理记录。'
           }}
         </p>
@@ -78,7 +78,7 @@ onUnmounted(() => emit('busy', false))
         <option value="">全部状态</option>
         <option value="reported">待核实</option>
         <option value="dismissed">核实不成立</option>
-        <option value="confirmed">已确认停用</option>
+        <option value="confirmed">故障已确认</option>
       </select></label
     >
     <p v-if="loading" role="status">正在读取故障列表…</p>
@@ -91,7 +91,12 @@ onUnmounted(() => emit('busy', false))
       <li v-for="item in records" :key="item.id">
         <div>
           <strong>{{ item.resource.name }}</strong>
-          <p>{{ item.resource.code }} · {{ faultStatusLabels[item.status] }}</p>
+          <p>
+            {{ item.resource.code }} · {{ faultStatusLabels[item.status] }}
+            <template v-if="item.repair">
+              · {{ faultRepairStatusLabels[item.repair.status] }}
+            </template>
+          </p>
           <p class="fault-description">{{ item.description }}</p>
           <small
             >{{ item.reporter.name }} ·
