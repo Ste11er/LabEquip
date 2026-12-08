@@ -12,6 +12,7 @@ import type {
   LaboratoryReservation,
   ManagedReservation,
   ManagedReservationFilters,
+  ClassRosterStudent,
 } from '../types/resources'
 import type { UsageInput, UsageRecord } from '../types/usage'
 
@@ -27,6 +28,14 @@ const submissionErrors = {
   usage: {
     network: '登记结果暂无法确认，请读取登记记录后再操作。',
     response: '登记响应无效，请读取登记记录确认结果。',
+  },
+  roster: {
+    network: '暂时无法校验班级名单，请稍后重试。',
+    response: '班级名单校验响应无效，请稍后重试。',
+  },
+  managedCancellation: {
+    network: '撤销结果暂无法确认，请刷新预约安排。',
+    response: '撤销响应无效，请刷新预约安排确认状态。',
   },
 }
 
@@ -170,4 +179,29 @@ export function managedReservations(
   return request(
     `/admin/labs/${encodeURIComponent(labId)}/reservations${query.size ? '?' + query : ''}`,
   )
+}
+
+export function cancelManagedReservation(
+  labId: string,
+  id: string,
+  reason: string,
+): Promise<CancellationResult> {
+  return request(
+    `/admin/labs/${encodeURIComponent(labId)}/reservations/${encodeURIComponent(id)}/cancel`,
+    { reason },
+    'managedCancellation',
+  )
+}
+
+export async function previewClassRoster(
+  labId: string,
+  accounts: string[],
+): Promise<ClassRosterStudent[]> {
+  return (
+    await request<{ students: ClassRosterStudent[] }>(
+      `/reservations/laboratory/${encodeURIComponent(labId)}/participants/preview`,
+      { accounts },
+      'roster',
+    )
+  ).students
 }

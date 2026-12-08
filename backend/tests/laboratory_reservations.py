@@ -119,3 +119,27 @@ def check_laboratory_reservations(student, psql):
     try: assert room(teacher,start=990,end=1020)[0]==403
     finally: sql(f"UPDATE local_accounts SET role='teacher' WHERE id={tid}")
     print('PASS PB-05 fresh occupancy after lock wait, participant revocation notifications, failed writes and current teacher role')
+
+    sql("INSERT INTO students(campus_id,name) SELECT 'class-'||n,'班级学生'||n FROM generate_series(1,60) n")
+    sql(f"INSERT INTO laboratory_admissions(laboratory_id,student_id) SELECT {lab},id FROM students WHERE campus_id LIKE 'class-%'")
+    roster_url = f'/api/reservations/laboratory/{lab}/participants/preview'
+    accounts = [f'class-{n}' for n in range(1,61)] + [' class-1 ', 'room-participant', 'unknown', campus]
+    assert type(student)().request(roster_url, dict(accounts=accounts))[0] == 401
+    assert admin.request(roster_url, dict(accounts=accounts))[0] == 403
+    assert student.request(f'/api/reservations/laboratory/{other}/participants/preview', dict(accounts=accounts))[0] == 403
+    assert student.request(roster_url, dict(accounts=['\n']))[0] == 400
+    status, result, _ = student.request(roster_url, dict(accounts=accounts))
+    assert status == 200, result
+    assert len(result['students']) == 63
+    indexed = {row['account']:row for row in result['students']}
+    assert indexed['class-1']['duplicates'] == 1 and indexed['class-1']['name'] == '班级学生1'
+    assert indexed['room-participant']['status'] == 'not_admitted' and indexed['room-participant']['name'] is None
+    assert indexed['unknown']['status'] == 'unmatched' and indexed[campus]['status'] == 'owner'
+    eligible = [dict(role='student', account=row['account']) for row in result['students'] if row['status']=='admitted']
+    assert len(eligible) == 60
+    sql(f"DELETE FROM laboratory_admissions WHERE laboratory_id={lab} AND student_id=(SELECT id FROM students WHERE campus_id='class-1')")
+    assert room(start=990,end=1020,participants=eligible)[0] == 403
+    sql(f"INSERT INTO laboratory_admissions(laboratory_id,student_id) SELECT {lab},id FROM students WHERE campus_id='class-1'")
+    status, receipt, _ = room(start=990,end=1020,participants=eligible)
+    assert status == 201 and len(receipt['reservation']['participants']) == 60, receipt
+    print('PASS T-030 whole-class participant preview, duplicate and missing admission states, live revalidation and 60-person booking')

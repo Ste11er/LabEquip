@@ -141,7 +141,7 @@
 
 | 方法与路径 | 成功响应 | 权限 |
 | --- | --- | --- |
-| `GET /api/reservations/me` | `{"timezone":"Asia/Shanghai","reservations":[],"notifications":[]}` | 仅学生或教师，返回本人的全部预约与系统取消通知 |
+| `GET /api/reservations/me` | `{"timezone":"Asia/Shanghai","reservations":[],"notifications":[]}` | 仅学生或教师，返回本人的预约以及系统或管理员发起的取消通知 |
 | `GET /api/reservations/{id}` | `{"timezone":"Asia/Shanghai","reservation":预约对象}` | 仅可读取本人记录，格式无效的 ID 返回 400，他人或不存在记录统一返回 404 |
 
 两个接口未登录返回 401，管理员返回 403，数据库查询失败返回 503。预约人由会话中的 `role` 和 `id` 决定；客户端传入的人员、角色查询参数不改变范围。列表按预约日期、开始分钟及编号倒序排列，无记录返回两个空数组。详情 ID 接受不超过 18 位的数字字符串。
@@ -560,6 +560,12 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 
 资源详情接口的 `resource` 另包含 `responsible_person`、`model`、`purchased_on` 和 `accepted_on`。旧档案未填字段显示空值或空字符串；实验室的设备专用字段为空。设备编辑保留原 ID 及预约关联，历史由 `resource_archive_history` 保存。
 
+### Excel 批量入库（T-031）
+
+`POST /api/admin/labs/{id}/archives/equipment-import` 接受 `{commit, rows}`。`rows` 包含 1—500 条设备记录，字段与单台入库相同，设备归属由路径中的实验室确定。
+
+`commit: false` 返回 200、`count` 和 `issues`。每条例外含 `index`（从 0 开始的请求行索引）及 `message`。检查必填项、购入和验收日期、文件内重复编号与数据库中已有编号。`commit: true` 会重新校验权限和整批数据，成功返回 201、`count` 和 `message`。存在校验错误或编号被并发占用时返回 409，设备和档案历史在同一事务提交。
+
 ## 开放安排与使用权限（PB-03）
 
 接口与档案管理共用管理员会话，每次在数据库重新检查角色及管理关系。未登录为 401，无权限为 403，资源不属于当前实验室为 404；参数无效为 400，冲突或影响有效预约为 409，数据库失败为 503。响应不缓存，保存不自动重试。
@@ -629,6 +635,12 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 
 `book_laboratory` 在单次事务中锁定目标实验室，校验身份、准入、运行状态及开放时间，再由共享占用触发器检查整室与设备双向冲突。与整室或任意室内设备的重叠并发申请仅一项成功，相邻时段不冲突。数据库失败返回 503，不产生部分预约；网络结果不确定时先刷新本人预约和时段，不自动重试。整室取消沿用 `/api/reservations/{id}/cancel`，保留记录并释放整室及全部设备占用。
 
+### 班级参与者预览（T-030）
+
+`POST /api/reservations/laboratory/{id}/participants/preview` 接受 `{"accounts":["001234","001235"]}`。仅当前有该实验室准入的学生或教师可调用，每批接受 1—500 个确切学号。
+
+响应 `students` 按首次出现顺序返回去重后的 `account`、重复次数 `duplicates`、`name` 和 `status`。状态为 `admitted`（可加入）、`not_admitted`（缺少准入）、`unmatched`（未匹配）或 `owner`（当前负责人）。姓名只在匹配且具备准入时返回。预览后将可加入学生按 `{role: "student", account}` 传入整室预约。提交时再次核对每位参与者的当前准入。
+
 ## 管理员预约安排（PB-06）
 
 `GET /api/admin/labs/{id}/reservations` 返回目标实验室的整室和设备预约。仅管理员可调用，数据库在每次查询中重新核对当前角色与管理关系。
@@ -647,9 +659,15 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 {"id":"8","role":"student","account":"2026001","name":"学生姓名"}
 ```
 
-`owner.role` 按记录中的学生／本地账号关联区分；姓名和账号取自对应人员档案。整室记录包含用途及参与者快照。取消来源、原因和北京时间与本人查询一致，旧记录缺失信息保留空值。管理查询对象的 `can_cancel` 固定为 `false`，此入口不授予代为取消权限。
+`owner.role` 按记录中的学生／本地账号关联区分，姓名和账号取自对应人员档案。整室记录包含用途及参与者快照。`can_cancel` 表示该条预约仍在开始前、已确认且没有使用登记。管理员撤销的记录包含 `cancellation.actor`，保存撤销时的管理员身份。旧记录缺失的取消信息保留空值。
 
 未登录为 401，非管理员、当前角色失效或无目标实验室权限为 403，即使筛选无结果也须通过授权检查。ID、日期或状态格式无效为 400，数据库不可用为 503。客户端传入其他人员、角色或实验室查询参数不改变管理范围。
+
+### 管理员撤销单条预约（T-029）
+
+`POST /api/admin/labs/{id}/reservations/{reservation}/cancel` 接受 `{"reason":"调整教学安排"}`。仅当前有该实验室管理权限的管理员可撤销，原因须为 1—5000 字符。成功释放该条预约的占用，记录撤销者、原因和北京时间，并在预约人的 `notifications` 添加 `source: "administrator"` 的取消通知。
+
+无管理权限返回 403，预约不存在或不属于本实验室返回 404，已到开始时间或已登记使用返回 409。重复撤销已取消的记录返回 200，保留首次取消信息。
 
 ## 本人取消预约（PB-06）
 

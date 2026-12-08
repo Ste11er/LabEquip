@@ -81,3 +81,32 @@ def check_archives(student, psql):
     assert sql(f'SELECT name FROM laboratories WHERE id={lab}')==before
     sql('ALTER TABLE archive_history_unavailable RENAME TO resource_archive_history')
     print('PASS PB-02 live manager/role checks, relationship edits, tenant isolation and history failure rolls back archive write')
+
+    def batch(rows, commit=False, client=admin):
+        return save('equipment-import', dict(rows=rows, commit=commit), client)
+
+    rows = [dict(item,code='IMPORT-01'), dict(item,code='IMPORT-02',name='批量入库设备')]
+    assert batch(rows, client=student)[0] == 403
+    assert admin.request(f'/api/admin/labs/{other}/archives/equipment-import', dict(rows=rows,commit=False))[0] == 403
+    assert batch([], commit=False)[0] == 400
+    invalid = [rows[0],dict(rows[0], code=' IMPORT-01 '),dict(rows[1],purchased_on='2026-02-30'),
+               dict(item,code='ARCHIVE-OTHER'),dict(item,code='IMPORT-03',laboratory_id=other)]
+    status, preview, _ = batch(invalid)
+    assert status == 200 and [i['index'] for i in preview['issues']] == list(range(5)), preview
+    assert batch(invalid,commit=True)[0] == 409
+    assert sql("SELECT count(*) FROM equipment WHERE code LIKE 'IMPORT-%'") == '0'
+    assert batch(rows)[1]['issues'] == []
+    sql('ALTER TABLE resource_archive_history RENAME TO archive_history_unavailable')
+    try:
+        assert batch(rows,commit=True)[0] == 503
+        assert sql("SELECT count(*) FROM equipment WHERE code LIKE 'IMPORT-%'") == '0'
+    finally:
+        sql('ALTER TABLE archive_history_unavailable RENAME TO resource_archive_history')
+    status, receipt, _ = batch(rows,commit=True)
+    assert status == 201 and receipt['count'] == 2, receipt
+    summary = read()
+    assert {e['code'] for e in summary['equipment'] if e['code'].startswith('IMPORT-')} == {'IMPORT-01','IMPORT-02'}
+    assert {h['after_data']['code'] for h in summary['history'][:2]} == {'IMPORT-01','IMPORT-02'}
+    assert all(h['actor_name']=='管理员甲' for h in summary['history'][:2])
+    assert batch(rows,commit=True)[0] == 409
+    print('PASS T-031 scoped equipment preview, row errors, atomic rollback and archive history for batch import')

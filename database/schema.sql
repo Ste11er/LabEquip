@@ -88,7 +88,8 @@ ALTER TABLE reservations
     ADD COLUMN IF NOT EXISTS cancellation_source TEXT
         CHECK (cancellation_source IN ('user', 'administrator', 'system')),
     ADD COLUMN IF NOT EXISTS cancellation_reason TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS cancelled_by JSONB;
 
 CREATE TABLE IF NOT EXISTS usage_records (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -250,39 +251,53 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION cancel_reservation(
-    p_reservation BIGINT, p_role TEXT, p_user BIGINT, p_reason TEXT
+    p_reservation BIGINT, p_role TEXT, p_user BIGINT, p_reason TEXT, p_lab BIGINT
 ) RETURNS TABLE(http_status INTEGER, message TEXT)
 LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     target_lab BIGINT;
     booking reservations%ROWTYPE;
+    actor JSONB;
 BEGIN
-    SELECT COALESCE(b.laboratory_id,e.laboratory_id) INTO target_lab
-    FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
-    WHERE b.id=p_reservation AND
-          ((p_role='student' AND b.student_id=p_user) OR
-           (p_role='teacher' AND b.local_account_id=p_user));
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT 404, '未找到本人的该预约记录。'; RETURN;
+    IF p_role='administrator' AND p_lab IS NOT NULL THEN
+        target_lab := p_lab;
+    ELSE
+        SELECT COALESCE(b.laboratory_id,e.laboratory_id) INTO target_lab
+        FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
+        WHERE b.id=p_reservation AND ((p_role='student' AND b.student_id=p_user) OR
+              (p_role='teacher' AND b.local_account_id=p_user));
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT 404, '未找到本人的该预约记录。'; RETURN;
+        END IF;
     END IF;
     -- Follow the same lock order as booking, then lock the individual reservation.
     PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
-    SELECT * INTO booking FROM reservations b
-    WHERE b.id=p_reservation AND
-          ((p_role='student' AND b.student_id=p_user) OR
-           (p_role='teacher' AND b.local_account_id=p_user)) FOR UPDATE;
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT 404, '未找到本人的该预约记录。'; RETURN;
-    END IF;
     IF p_role='student' THEN
         PERFORM id FROM students WHERE id=p_user FOR SHARE;
     ELSIF p_role='teacher' THEN
         PERFORM id FROM local_accounts WHERE id=p_user AND role='teacher' FOR SHARE;
+    ELSIF p_role='administrator' THEN
+        SELECT jsonb_build_object('role',a.role,'id',a.id::TEXT,'name',a.name,'account',a.account) INTO actor
+        FROM local_accounts a JOIN administrator_labs m ON m.account_id=a.id
+        WHERE a.id=p_user AND a.role='administrator' AND m.lab_id=target_lab FOR SHARE OF a,m;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT 403, '无该实验室管理权限。'; RETURN;
+        END IF;
+        IF COALESCE(p_reason,'') !~ '[^[:space:]]' OR length(btrim(p_reason))>5000 THEN
+            RETURN QUERY SELECT 400, '请填写 1—5000 字符的撤销原因。'; RETURN;
+        END IF;
     ELSE
         RETURN QUERY SELECT 403, '仅学生和教师可以取消本人预约。'; RETURN;
     END IF;
     IF NOT FOUND THEN
         RETURN QUERY SELECT 403, '当前身份已失效，请重新登录。'; RETURN;
+    END IF;
+    SELECT b.* INTO booking FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
+    WHERE b.id=p_reservation AND COALESCE(b.laboratory_id,e.laboratory_id)=target_lab AND
+          ((p_role='student' AND b.student_id=p_user) OR (p_role='teacher' AND b.local_account_id=p_user)
+           OR (p_role='administrator' AND p_lab IS NOT NULL)) FOR UPDATE OF b;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 404, '未找到该预约记录。'; RETURN;
     END IF;
     IF booking.status='cancelled' THEN
         RETURN QUERY SELECT 200, '该预约已取消，无需重复操作。'; RETURN;
@@ -294,11 +309,19 @@ BEGIN
     IF EXISTS (SELECT 1 FROM usage_records WHERE reservation_id=booking.id) THEN
         RETURN QUERY SELECT 409, '已登记使用的预约不能取消。'; RETURN;
     END IF;
-    UPDATE reservations SET status='cancelled', cancellation_source='user',
+    UPDATE reservations SET status='cancelled',
+        cancellation_source=CASE WHEN actor IS NULL THEN 'user' ELSE 'administrator' END,
         cancellation_reason=COALESCE(NULLIF(btrim(p_reason),''),'本人取消预约'),
-        cancelled_at=clock_timestamp() WHERE id=booking.id;
+        cancelled_at=clock_timestamp(), cancelled_by=actor WHERE id=booking.id;
     RETURN QUERY SELECT 200, '预约已取消，相关占用已释放。';
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION cancel_reservation(
+    p_reservation BIGINT, p_role TEXT, p_user BIGINT, p_reason TEXT
+) RETURNS TABLE(http_status INTEGER, message TEXT)
+LANGUAGE sql VOLATILE AS $$
+    SELECT * FROM cancel_reservation(p_reservation,p_role,p_user,p_reason,NULL);
 $$;
 
 ALTER TABLE laboratories ADD COLUMN IF NOT EXISTS responsible_person TEXT NOT NULL DEFAULT '';
@@ -317,6 +340,30 @@ CREATE TABLE IF NOT EXISTS resource_archive_history (
     after_data JSONB NOT NULL,
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
+
+CREATE OR REPLACE FUNCTION equipment_archive_issue(data JSONB)
+RETURNS TEXT LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE field TEXT;
+BEGIN
+    FOREACH field IN ARRAY ARRAY['code','name','model','responsible_person','purpose'] LOOP
+        IF jsonb_typeof(data->field) IS DISTINCT FROM 'string' OR btrim(data->>field)='' THEN
+            RETURN '请完整填写设备编号、名称、型号、负责人和用途。';
+        END IF;
+    END LOOP;
+    IF jsonb_typeof(data->'qualification_requirement') IS DISTINCT FROM 'string' THEN
+        RETURN '设备资格要求须为文字，可留空。';
+    END IF;
+    IF COALESCE(data->>'purchased_on','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR
+       COALESCE(data->>'accepted_on','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+        RETURN '购入日期和验收日期须为 YYYY-MM-DD。';
+    END IF;
+    IF (data->>'purchased_on')::DATE>(data->>'accepted_on')::DATE THEN
+        RETURN '验收日期不能早于购入日期。';
+    END IF;
+    RETURN NULL;
+EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN
+    RETURN '购入日期或验收日期无效。';
+END; $$;
 
 CREATE OR REPLACE FUNCTION resource_archives(actor BIGINT, lab BIGINT, operation TEXT, data JSONB)
 RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
@@ -353,14 +400,7 @@ BEGIN
             purpose=btrim(data->>'purpose'),responsible_person=btrim(data->>'responsible_person')
         WHERE id=lab RETURNING to_jsonb(laboratories) INTO after_value;
     ELSIF operation='equipment' THEN
-        IF jsonb_typeof(data->'code') IS DISTINCT FROM 'string' OR btrim(data->>'code')='' OR
-           jsonb_typeof(data->'name') IS DISTINCT FROM 'string' OR btrim(data->>'name')='' OR
-           jsonb_typeof(data->'model') IS DISTINCT FROM 'string' OR btrim(data->>'model')='' OR
-           jsonb_typeof(data->'responsible_person') IS DISTINCT FROM 'string' OR btrim(data->>'responsible_person')='' OR
-           jsonb_typeof(data->'purpose') IS DISTINCT FROM 'string' OR btrim(data->>'purpose')='' OR
-           jsonb_typeof(data->'qualification_requirement') IS DISTINCT FROM 'string' OR
-           NULLIF(data->>'purchased_on','') IS NULL OR NULLIF(data->>'accepted_on','') IS NULL OR
-           (data->>'purchased_on')::DATE>(data->>'accepted_on')::DATE THEN
+        IF equipment_archive_issue(data) IS NOT NULL THEN
             RAISE check_violation;
         END IF;
         target:=NULLIF(data->>'id','')::BIGINT;
@@ -407,6 +447,57 @@ EXCEPTION
         RETURN jsonb_build_object('http_status',400,'message','请完整填写档案，检查日期、编号及关联人员。');
 END; $$;
 
+CREATE OR REPLACE FUNCTION import_equipment_archives(p_actor BIGINT,p_lab BIGINT,p_commit BOOLEAN,p_rows JSONB)
+RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
+DECLARE issues JSONB;
+BEGIN
+    IF p_commit THEN
+        PERFORM id FROM laboratories WHERE id=p_lab FOR UPDATE;
+    END IF;
+    PERFORM a.id FROM local_accounts a JOIN administrator_labs m ON m.account_id=a.id
+    WHERE a.id=p_actor AND a.role='administrator' AND m.lab_id=p_lab FOR SHARE OF a,m;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('http_status',403,'message','无该实验室管理权限。');
+    END IF;
+    IF jsonb_typeof(p_rows) IS DISTINCT FROM 'array' THEN
+        RETURN jsonb_build_object('http_status',400,'message','请提交设备行列表。');
+    END IF;
+    IF jsonb_array_length(p_rows) NOT BETWEEN 1 AND 500 THEN
+        RETURN jsonb_build_object('http_status',400,'message','每批可导入 1—500 台设备。');
+    END IF;
+
+    WITH numbered AS (
+        SELECT data, ordinal, btrim(data->>'code') AS code,
+            count(*) OVER (PARTITION BY btrim(data->>'code')) AS code_count
+        FROM jsonb_array_elements(p_rows) WITH ORDINALITY AS r(data,ordinal)
+    ), checked AS (
+        SELECT ordinal, COALESCE(equipment_archive_issue(data), CASE
+            WHEN data ? 'id' OR data ? 'laboratory_id' THEN '批量导入只在当前实验室新增设备。'
+            WHEN code_count>1 THEN '文件内设备编号重复。'
+            WHEN EXISTS(SELECT 1 FROM equipment e WHERE e.code=numbered.code) THEN '设备编号已存在。'
+        END) AS message FROM numbered
+    )
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('index',ordinal-1,'message',message) ORDER BY ordinal)
+        FILTER (WHERE message IS NOT NULL),'[]') INTO issues FROM checked;
+
+    IF NOT p_commit OR jsonb_array_length(issues)>0 THEN
+        RETURN jsonb_build_object('http_status',CASE WHEN p_commit THEN 409 ELSE 200 END,
+            'count',jsonb_array_length(p_rows),'issues',issues,'message','请根据预览核对导入结果。');
+    END IF;
+
+    WITH inserted AS (
+        INSERT INTO equipment(code,name,laboratory_id,model,purchased_on,accepted_on,responsible_person,purpose,qualification_requirement)
+        SELECT btrim(d->>'code'),btrim(d->>'name'),p_lab,btrim(d->>'model'),(d->>'purchased_on')::DATE,
+            (d->>'accepted_on')::DATE,btrim(d->>'responsible_person'),btrim(d->>'purpose'),btrim(d->>'qualification_requirement')
+        FROM jsonb_array_elements(p_rows) d ORDER BY btrim(d->>'code') RETURNING *
+    )
+    INSERT INTO resource_archive_history(laboratory_id,actor_id,action,after_data)
+    SELECT p_lab,p_actor,'equipment',to_jsonb(inserted) FROM inserted;
+    RETURN jsonb_build_object('http_status',201,'count',jsonb_array_length(p_rows),'message','设备已批量入库。');
+EXCEPTION WHEN unique_violation THEN
+    RETURN jsonb_build_object('http_status',409,'message','设备编号已被使用，请重新预览本批次。');
+END; $$;
+
 ALTER TABLE reservations ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]';
 
 CREATE OR REPLACE FUNCTION has_laboratory_admission(lab BIGINT, person JSONB)
@@ -415,6 +506,28 @@ RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
         ((person->>'role'='student' AND a.student_id::TEXT=person->>'id' AND EXISTS(SELECT 1 FROM students s WHERE s.id=a.student_id)) OR
          (person->>'role'='teacher' AND a.local_account_id::TEXT=person->>'id' AND EXISTS(SELECT 1 FROM local_accounts u WHERE u.id=a.local_account_id AND u.role='teacher'))));
 $$;
+
+CREATE OR REPLACE FUNCTION preview_class_roster(p_lab BIGINT,p_role TEXT,p_user BIGINT,p_accounts JSONB)
+RETURNS JSONB LANGUAGE plpgsql STABLE AS $$
+DECLARE roster JSONB;
+BEGIN
+    IF NOT has_laboratory_admission(p_lab,jsonb_build_object('role',p_role,'id',p_user::TEXT)) THEN
+        RETURN jsonb_build_object('http_status',403,'message','负责人尚未获得该实验室准入。');
+    END IF;
+    WITH accounts AS (
+        SELECT btrim(value) AS account, min(ordinal) AS position, count(*)-1 AS duplicates
+        FROM jsonb_array_elements_text(p_accounts) WITH ORDINALITY AS r(value,ordinal)
+        GROUP BY btrim(value)
+    )
+    SELECT jsonb_agg(jsonb_build_object('account',r.account,'duplicates',r.duplicates,
+        'status',CASE WHEN s.id IS NULL THEN 'unmatched'
+                      WHEN p_role='student' AND s.id=p_user THEN 'owner'
+                      WHEN a.student_id IS NULL THEN 'not_admitted' ELSE 'admitted' END,
+        'name',CASE WHEN a.student_id IS NOT NULL THEN s.name END) ORDER BY r.position)
+    INTO roster FROM accounts r LEFT JOIN students s ON s.campus_id=r.account
+    LEFT JOIN laboratory_admissions a ON a.laboratory_id=p_lab AND a.student_id=s.id;
+    RETURN jsonb_build_object('http_status',200,'students',COALESCE(roster,'[]'));
+END; $$;
 
 CREATE OR REPLACE FUNCTION resource_conditions(actor BIGINT, lab BIGINT, operation TEXT, data JSONB)
 RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
@@ -1681,7 +1794,7 @@ BEGIN
 
         UNION ALL
         SELECT 'reservation',b.id,'cancelled',b.cancelled_at,b.resource_type,b.resource_id,b.id,NULL,NULL,i.fault_id,
-            CASE WHEN b.cancellation_source='user' THEN b.owner ELSE f.verified_by END,
+            CASE WHEN b.cancellation_source='user' THEN b.owner ELSE COALESCE(b.cancelled_by,f.verified_by) END,
             jsonb_build_object('source',b.cancellation_source,'reason',b.cancellation_reason)
         FROM bookings b
         LEFT JOIN fault_reservation_impacts i ON i.reservation_id=b.id AND i.effect='cancelled'

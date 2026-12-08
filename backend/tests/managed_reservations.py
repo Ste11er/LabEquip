@@ -44,7 +44,7 @@ def check_managed_reservations(student, psql):
     assert records[room]['owner']['role']=='teacher' and records[room]['owner']['account']=='teacher-a'
     assert records[room]['resource']['type']=='laboratory' and records[room]['purpose']=='预约安排测试'
     assert records[own]['start_time']=='09:00' and records[own]['end_time']=='09:30'
-    assert all(not r['can_cancel'] for r in records.values())
+    assert {r['id'] for r in records.values() if r['can_cancel']} == {own,room,peer,later}
     assert records[system]['cancellation']==dict(source='system',reason='系统撤销准入',cancelled_at='2026-11-01 10:30:00')
     assert records[user]['cancellation']['source']=='user'
     assert records[legacy]['cancellation']['source'] is None
@@ -73,8 +73,33 @@ def check_managed_reservations(student, psql):
     student_records=student.request('/api/reservations/me')[1]
     assert any(n['reservation_id']==system for n in student_records['notifications'])
     assert own not in {n['reservation_id'] for n in student_records['notifications']}
+    def revoke(reservation, client=admin, **fields):
+        return client.request(f'{path}/{reservation}/cancel', dict(reason='  课程调整  ', **fields))
+
+    assert revoke(room, type(student)())[0] == 401
+    assert revoke(room, teacher)[0] == revoke(room, other_admin)[0] == 403
+    assert revoke(foreign)[0] == 404
+    assert admin.request(f'{path}/{room}/cancel', dict(reason='\n '))[0] == 400
+    started = create('equipment', 540, date=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date-1"))
+    sql(f'INSERT INTO usage_records(reservation_id) VALUES({started})')
+    assert revoke(started)[0] == 409
+    assert revoke(room, actor={'id': bid})[0] == 200
+    receipt = {r['id']: r for r in listing()}[room]['cancellation']
+    assert receipt['reason'] == '课程调整' and receipt['source'] == 'administrator'
+    assert receipt['actor']['id'] == aid and receipt['cancelled_at']
+    assert admin.request(f'{path}/{room}/cancel', dict(reason='重试'))[0] == 200
+    assert {r['id']: r for r in listing()}[room]['cancellation'] == receipt
+    notices = [n for n in teacher.request('/api/reservations/me')[1]['notifications'] if n['reservation_id'] == room]
+    assert len(notices) == 1 and notices[0]['source'] == 'administrator'
+    assert notices[0]['cancelled_at'] == receipt['cancelled_at']
+    assert room not in {n['reservation_id'] for n in student.request('/api/reservations/me')[1]['notifications']}
+    assert create('equipment', 600)  # The room no longer occupies its devices.
+    history = admin.request(f'/api/admin/labs/{lab}/history')[1]['events']
+    assert any(e['reservation_id'] == room and e['action'] == 'cancelled' and e['actor']['id'] == aid for e in history)
+    print('PASS T-029 scoped administrator cancellation with actor, one notification, released slots and live history')
     sql(f'DELETE FROM administrator_labs WHERE account_id={aid} AND lab_id={lab}')
     assert admin.request(path)[0]==403 and admin.request(path+'?date=2032-02-29')[0]==403
+    assert revoke(peer)[0] == 403
     sql(f'INSERT INTO administrator_labs VALUES({aid},{lab})')
     sql(f"UPDATE local_accounts SET role='teacher' WHERE id={aid}")
     try: assert admin.request(path)[0]==403
@@ -85,4 +110,4 @@ def check_managed_reservations(student, psql):
     old_cookie='; '.join(f'{c.name}={c.value}' for c in admin.cookies)
     admin.request('/logout',{})
     assert type(student)().request(path,cookie=old_cookie)[0]==401
-    print('PASS PB-06 live management scope and role revocation, no impersonation/cancel privilege, refreshed cancellation visibility, empty results and DB errors')
+    print('PASS PB-06 live management scope and role revocation, no owner impersonation, refreshed cancellation visibility, empty results and DB errors')

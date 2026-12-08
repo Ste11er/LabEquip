@@ -66,6 +66,16 @@ void archiveRequest(const drogon::orm::DbClientPtr &database,
     {
         const auto payload = request->getJsonObject();
         if (!payload || !payload->isObject()) { fail(400, "请提交 JSON 对象。"); return; }
+        if (!conditions && operation == "equipment-import")
+        {
+            if (!(*payload)["commit"].isBool() || !(*payload)["rows"].isArray())
+            { fail(400, "请提交设备行列表和确认状态。"); return; }
+            database->execSqlAsync("SELECT import_equipment_archives($1,$2,$3,$4::jsonb)::text AS body",
+                readResult, [fail](const drogon::orm::DrogonDbException &) {
+                    fail(503, "档案服务暂不可用，请刷新核对导入状态。");
+                }, user["id"].asString(), id, (*payload)["commit"].asBool(), (*payload)["rows"].toStyledString());
+            return;
+        }
         body = *payload;
         if (conditions && operation == "opening")
         {

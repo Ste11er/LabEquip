@@ -19,6 +19,14 @@ export interface EquipmentArchive {
   qualification_requirement: string
   status: string
 }
+export type EquipmentImportRow = Omit<
+  EquipmentArchive,
+  'id' | 'laboratory_id' | 'status'
+>
+export interface EquipmentImportPreview {
+  count: number
+  issues: { index: number; message: string }[]
+}
 export interface AdministratorOption {
   id: string
   name: string

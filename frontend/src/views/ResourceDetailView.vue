@@ -9,6 +9,7 @@ import type {
 } from '../types/resources'
 import { selectSlot } from './slotSelection'
 import type { SlotRange } from './slotSelection'
+import ClassRosterImport from './ClassRosterImport.vue'
 
 const props = defineProps<{ resource: Resource; canBookEquipment: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -67,6 +68,17 @@ function choose(index: number) {
 function clearSelection() {
   selection.value = null
   selectionError.value = ''
+}
+
+function appendRoster(accounts: string[]) {
+  const existing = new Set(
+    participants.value
+      .filter(({ role }) => role === 'student')
+      .map(({ account }) => account.trim()),
+  )
+  for (const account of accounts)
+    if (!existing.has(account))
+      participants.value.push({ role: 'student', account })
 }
 
 async function reserve() {
@@ -278,6 +290,7 @@ onMounted(load)
             <p>
               当前登录人是使用负责人，无需重复填写本人。负责人和参与者均须有实验室准入；实际操作设备时，各人还须具备相应资格。
             </p>
+            <ClassRosterImport :lab-id="resource.id" @apply="appendRoster" />
             <div
               v-for="(person, index) in participants"
               :key="index"

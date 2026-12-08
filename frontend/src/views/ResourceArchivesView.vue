@@ -9,6 +9,7 @@ import {
   managerNames,
 } from './archiveHistory'
 import FaultsView from './FaultsView.vue'
+import EquipmentWorkbookImport from './EquipmentWorkbookImport.vue'
 import ResourceConditionsView from './ResourceConditionsView.vue'
 import ResourceHistoryView from './ResourceHistoryView.vue'
 import ReservationScheduleView from './ReservationScheduleView.vue'
@@ -99,6 +100,11 @@ function editEquipment(item?: EquipmentArchive) {
     ) as (keyof typeof equipmentForm)[])
       equipmentForm[key] = item[key] ?? ''
   notice.value = ''
+}
+function importedEquipment(count: number) {
+  workspaceBusy.value = false
+  notice.value = `已批量入库 ${count} 台设备。`
+  void refresh()
 }
 async function save(action: 'laboratory' | 'equipment' | 'managers') {
   if (busy.value) return
@@ -264,6 +270,15 @@ onMounted(() => {
             新增设备
           </button>
         </header>
+        <EquipmentWorkbookImport
+          :key="labId"
+          :lab-id="labId"
+          :lab-name="data.laboratory.name"
+          :lab-code="data.laboratory.code"
+          :disabled="busy"
+          @busy="workspaceBusy = $event"
+          @saved="importedEquipment"
+        />
         <p v-if="!data.equipment.length" role="status">尚未登记设备。</p>
         <article
           v-for="item in data.equipment"

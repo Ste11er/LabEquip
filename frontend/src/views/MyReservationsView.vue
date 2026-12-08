@@ -134,20 +134,19 @@ onMounted(refresh)
       <section
         v-if="result.notifications.length"
         class="notifications"
-        aria-label="系统取消通知"
+        aria-label="预约取消通知"
       >
-        <h3><AppIcon name="bell" />系统取消通知</h3>
+        <h3><AppIcon name="bell" />预约取消通知</h3>
         <ul>
           <li
             v-for="notice in result.notifications"
             :key="notice.reservation_id"
           >
             <p>
-              预约 #{{ notice.reservation_id }} 已被系统取消：{{
-                notice.resource_name
-              }}，{{ notice.date }} {{ notice.start_time }}—{{
-                notice.end_time
-              }}。
+              预约 #{{ notice.reservation_id }} 已被{{
+                notice.source === 'administrator' ? '管理员' : '系统'
+              }}取消：{{ notice.resource_name }}，{{ notice.date }}
+              {{ notice.start_time }}—{{ notice.end_time }}。
             </p>
             <p>原因：{{ notice.reason || '取消原因未记录' }}</p>
             <p>取消时间：{{ notice.cancelled_at || '未记录' }}（北京时间）</p>

@@ -1,4 +1,8 @@
-import type { Archives } from '../types/archives'
+import type {
+  Archives,
+  EquipmentImportPreview,
+  EquipmentImportRow,
+} from '../types/archives'
 async function request<T>(
   labId: string,
   action = '',
@@ -44,6 +48,20 @@ export function saveArchive(
   body: object,
 ): Promise<{ message: string }> {
   return request(labId, action, body)
+}
+
+export function previewEquipmentImport(
+  labId: string,
+  rows: EquipmentImportRow[],
+): Promise<EquipmentImportPreview> {
+  return request(labId, 'equipment-import', { commit: false, rows })
+}
+
+export function saveEquipmentImport(
+  labId: string,
+  rows: EquipmentImportRow[],
+): Promise<{ count: number; message: string }> {
+  return request(labId, 'equipment-import', { commit: true, rows })
 }
 
 export function loadConditions(

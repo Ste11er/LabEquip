@@ -26,6 +26,12 @@ void error(const Callback &callback, int status, const std::string &message)
     respond(callback, status, body);
 }
 
+bool numericId(const std::string &value)
+{
+    return !value.empty() && value.size() <= 18 &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+
 std::string clockTime(int minute)
 {
     const auto hour = minute / 60;
@@ -41,10 +47,6 @@ void managedReservations(const drogon::orm::DbClientPtr &database,
     if (user.isNull()) { error(callback, 401, "请先登录后查询预约安排。"); return; }
     if (user["role"] != "administrator")
     { error(callback, 403, "仅管理员可以查询实验室预约安排。"); return; }
-    const auto numericId = [](const std::string &value) {
-        return !value.empty() && value.size() <= 18 &&
-            std::all_of(value.begin(),value.end(),[](unsigned char c) { return std::isdigit(c); });
-    };
     const auto date = request->getParameter("date");
     const auto equipment = request->getParameter("equipment_id");
     const auto status = request->getParameter("status");
@@ -64,18 +66,25 @@ void managedReservations(const drogon::orm::DbClientPtr &database,
                 'start_time',lpad((b.start_minute/60)::TEXT,2,'0')||':'||lpad((b.start_minute%60)::TEXT,2,'0'),
                 'end_time',lpad((b.end_minute/60)::TEXT,2,'0')||':'||lpad((b.end_minute%60)::TEXT,2,'0'),
                 'status',b.status,'purpose',b.purpose,'participants',b.participants,
-                'can_cancel',false,'cancellation_block_reason','管理查询入口不提供本人取消操作',
+                'can_cancel',b.status='confirmed' AND u.id IS NULL AND timing.future,
+                'cancellation_block_reason',CASE WHEN b.status='cancelled' THEN '预约已取消'
+                    WHEN u.id IS NOT NULL THEN '已登记使用，不能取消'
+                    WHEN NOT timing.future THEN '已到预约开始时间，不能取消' ELSE '' END,
                 'resource',jsonb_build_object('type',CASE WHEN b.equipment_id IS NULL THEN 'laboratory' ELSE 'equipment' END,
                     'id',COALESCE(e.id,l.id)::TEXT,'code',COALESCE(e.code,l.code),'name',COALESCE(e.name,l.name),'location',l.location,
                     'laboratory',jsonb_build_object('id',l.id::TEXT,'code',l.code,'name',l.name)),
                 'owner',jsonb_build_object('role',CASE WHEN b.student_id IS NULL THEN 'teacher' ELSE 'student' END,
                     'id',COALESCE(b.student_id,b.local_account_id)::TEXT,'account',COALESCE(s.campus_id,a.account),'name',COALESCE(s.name,a.name)),
                 'cancellation',CASE WHEN b.status='cancelled' THEN jsonb_build_object('source',b.cancellation_source,
-                    'reason',b.cancellation_reason,'cancelled_at',to_char(b.cancelled_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) ELSE NULL END
+                    'reason',b.cancellation_reason,'cancelled_at',to_char(b.cancelled_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'))
+                    || CASE WHEN b.cancelled_by IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('actor',b.cancelled_by) END ELSE NULL END
             ) ORDER BY b.booking_date DESC,b.start_minute DESC,b.id DESC)
             FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
             JOIN laboratories l ON l.id=COALESCE(b.laboratory_id,e.laboratory_id)
             LEFT JOIN students s ON s.id=b.student_id LEFT JOIN local_accounts a ON a.id=b.local_account_id
+            LEFT JOIN usage_records u ON u.reservation_id=b.id
+            CROSS JOIN LATERAL (SELECT (b.booking_date+b.start_minute*interval '1 minute')
+                AT TIME ZONE 'Asia/Shanghai' > statement_timestamp() AS future) timing
             WHERE management_scope.allowed AND l.id=$2 AND ($3='' OR b.booking_date::TEXT=$3)
                 AND ($4='' OR (EXISTS(SELECT 1 FROM equipment target WHERE target.id::TEXT=$4 AND target.laboratory_id=$2)
                     AND (b.equipment_id::TEXT=$4 OR b.laboratory_id=$2)))
@@ -113,6 +122,7 @@ void myReservations(const drogon::orm::DbClientPtr &database,
     database->execSqlAsync(R"SQL(
         SELECT b.id, b.booking_date, b.start_minute, b.end_minute, b.status,
                b.purpose, b.participants::TEXT AS participants, b.cancellation_source, b.cancellation_reason,
+               b.cancelled_by IS NOT NULL AS has_cancel_actor,
                to_char(b.cancelled_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS') AS cancelled_at,
                CASE WHEN b.equipment_id IS NULL THEN 'laboratory' ELSE 'equipment' END AS resource_type,
                COALESCE(e.id,l.id) AS resource_id, COALESCE(e.code,l.code) AS resource_code,
@@ -173,7 +183,8 @@ void myReservations(const drogon::orm::DbClientPtr &database,
                     cancellation["reason"] = row["cancellation_reason"].as<std::string>();
                     cancellation["cancelled_at"] = row["cancelled_at"].isNull() ?
                         Json::Value() : Json::Value(row["cancelled_at"].as<std::string>());
-                    if (cancellation["source"] == "system")
+                    if (cancellation["source"] == "system" ||
+                        (cancellation["source"] == "administrator" && row["has_cancel_actor"].as<bool>()))
                     {
                         Json::Value notification;
                         notification["reservation_id"] = item["id"];
@@ -182,6 +193,7 @@ void myReservations(const drogon::orm::DbClientPtr &database,
                         notification["start_time"] = item["start_time"];
                         notification["end_time"] = item["end_time"];
                         notification["reason"] = cancellation["reason"];
+                        notification["source"] = cancellation["source"];
                         notification["cancelled_at"] = cancellation["cancelled_at"];
                         notifications.append(notification);
                     }
@@ -202,6 +214,68 @@ void myReservations(const drogon::orm::DbClientPtr &database,
             error(callback, 503, "本人预约查询暂不可用，请稍后重试。");
         }, user["role"].asString(), user["id"].asString(), id);
 }
+
+void reservationCancellation(const drogon::orm::DbClientPtr &database,
+                             const drogon::HttpRequestPtr &request, Callback callback,
+                             const std::string &id, const std::string &lab = "")
+{
+    const auto user = request->session()->get<Json::Value>("user");
+    if (user.isNull()) { error(callback, 401, "请先登录后取消预约。"); return; }
+    const auto role = user["role"].asString();
+    const bool managed = !lab.empty();
+    if (managed ? role != "administrator" : role != "student" && role != "teacher")
+    {
+        error(callback, 403, managed ? "仅管理员可以撤销实验室预约。" : "仅学生和教师可以取消本人预约。"); return;
+    }
+    if (!numericId(id) || (managed && !numericId(lab)))
+    { error(callback, 400, "实验室或预约编号无效。"); return; }
+    const auto body = request->getJsonObject();
+    if (!body || !body->isObject() || ((managed || body->isMember("reason")) && !(*body)["reason"].isString()))
+    { error(callback, 400, "请提交 JSON 对象，取消原因应为文字。"); return; }
+    database->execSqlAsync("SELECT * FROM cancel_reservation($1,$2,$3,$4,NULLIF($5,'')::bigint)",
+        [callback, id](const drogon::orm::Result &rows) {
+            const auto status = rows[0]["http_status"].as<int>();
+            Json::Value result;
+            result["message"] = rows[0]["message"].as<std::string>();
+            if (status == 200)
+            {
+                result["reservation"]["id"] = id;
+                result["reservation"]["status"] = "cancelled";
+            }
+            respond(callback, status, result);
+        }, [callback](const drogon::orm::DrogonDbException &) {
+            error(callback, 503, "取消服务暂不可用，请刷新预约记录确认状态。");
+        }, id, role, user["id"].asString(), body->get("reason", "").asString(), lab);
+}
+
+void classRosterPreview(const drogon::orm::DbClientPtr &database,
+                        const drogon::HttpRequestPtr &request, Callback callback,
+                        const std::string &lab)
+{
+    const auto user = request->session()->get<Json::Value>("user");
+    if (user.isNull()) { error(callback, 401, "请先登录后核对班级名单。"); return; }
+    if (user["role"] != "student" && user["role"] != "teacher")
+    { error(callback, 403, "仅学生和教师可以核对预约参加名单。"); return; }
+    const auto body = request->getJsonObject();
+    if (!numericId(lab) || !body || !body->isObject() || !(*body)["accounts"].isArray() ||
+        (*body)["accounts"].empty() || (*body)["accounts"].size() > 500)
+    { error(callback, 400, "请提交 1—500 个学生学号。"); return; }
+    const auto &accounts = (*body)["accounts"];
+    for (const auto &account : accounts)
+        if (!account.isString() || account.asString().size() > 128 ||
+            account.asString().find_first_not_of(" \t\n\r") == std::string::npos)
+        { error(callback, 400, "学号须为非空文本且不超过 128 字节。"); return; }
+    database->execSqlAsync("SELECT preview_class_roster($1,$2,$3,$4::jsonb)::text AS body",
+        [callback](const drogon::orm::Result &rows) {
+            Json::Value result; Json::CharReaderBuilder reader; std::string errors;
+            std::istringstream stream(rows[0]["body"].as<std::string>());
+            Json::parseFromStream(reader, stream, &result, &errors);
+            const auto status = result["http_status"].asInt(); result.removeMember("http_status");
+            respond(callback, status, result);
+        }, [callback](const drogon::orm::DrogonDbException &) {
+            error(callback, 503, "名单暂不可校验，请稍后重试。");
+        }, lab, user["role"].asString(), user["id"].asString(), accounts.toStyledString());
+}
 }
 
 void registerReservationController(const drogon::orm::DbClientPtr &database)
@@ -212,39 +286,15 @@ void registerReservationController(const drogon::orm::DbClientPtr &database)
         }, {drogon::Get});
     drogon::app().registerHandler("/api/reservations/{1}/cancel",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
-            const auto user = request->session()->get<Json::Value>("user");
-            if (user.isNull()) { error(callback, 401, "请先登录后取消预约。"); return; }
-            if (user["role"] != "student" && user["role"] != "teacher")
-            {
-                error(callback, 403, "仅学生和教师可以取消本人预约。"); return;
-            }
-            if (id.empty() || id.size() > 18 ||
-                !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); }))
-            {
-                error(callback, 400, "预约编号无效。"); return;
-            }
-            const auto body = request->getJsonObject();
-            if (!body || !body->isObject() || (body->isMember("reason") && !(*body)["reason"].isString()))
-            {
-                error(callback, 400, "请提交 JSON 对象，取消原因应为文字。"); return;
-            }
-            const auto reason = body->isMember("reason") ? (*body)["reason"].asString() : "";
-            database->execSqlAsync("SELECT * FROM cancel_reservation($1,$2,$3,$4)",
-                [callback, id](const drogon::orm::Result &rows) {
-                    const auto row = rows[0];
-                    const auto status = row["http_status"].as<int>();
-                    Json::Value result;
-                    result["message"] = row["message"].as<std::string>();
-                    if (status == 200)
-                    {
-                        result["reservation"]["id"] = id;
-                        result["reservation"]["status"] = "cancelled";
-                    }
-                    respond(callback, status, result);
-                },
-                [callback](const drogon::orm::DrogonDbException &) {
-                    error(callback, 503, "取消服务暂不可用，请刷新本人预约确认状态后重试。");
-                }, id, user["role"].asString(), user["id"].asString(), reason);
+            reservationCancellation(database,request,std::move(callback),id);
+        }, {drogon::Post});
+    drogon::app().registerHandler("/api/admin/labs/{1}/reservations/{2}/cancel",
+        [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string lab, std::string id) {
+            reservationCancellation(database,request,std::move(callback),id,lab);
+        }, {drogon::Post});
+    drogon::app().registerHandler("/api/reservations/laboratory/{1}/participants/preview",
+        [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string lab) {
+            classRosterPreview(database,request,std::move(callback),lab);
         }, {drogon::Post});
     drogon::app().registerHandler("/api/reservations/me",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback) {

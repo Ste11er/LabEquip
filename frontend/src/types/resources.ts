@@ -72,6 +72,7 @@ export interface MyReservation {
     source: 'user' | 'administrator' | 'system' | null
     reason: string
     cancelled_at: string | null
+    actor?: import('./acceptance').ReviewPerson
   } | null
 }
 export interface CancellationNotification {
@@ -81,6 +82,7 @@ export interface CancellationNotification {
   start_time: string
   end_time: string
   reason: string
+  source?: 'administrator' | 'system'
   cancelled_at: string | null
 }
 export interface MyReservationsResult {
@@ -99,6 +101,12 @@ export interface ReservationParticipantInput {
 export interface ReservationParticipant extends ReservationParticipantInput {
   id: string
   name: string
+}
+export interface ClassRosterStudent {
+  account: string
+  name: string | null
+  status: 'admitted' | 'unmatched' | 'not_admitted' | 'owner'
+  duplicates: number
 }
 export interface LaboratoryReservationInput {
   laboratory_id: string

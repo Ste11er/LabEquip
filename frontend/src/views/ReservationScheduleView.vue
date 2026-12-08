@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
-import { managedReservations } from '../api/resources'
+import { cancelManagedReservation, managedReservations } from '../api/resources'
 import type {
   ManagedReservation,
   ManagedReservationFilters,
@@ -19,12 +19,23 @@ const records = ref<ManagedReservation[] | null>(null)
 const selected = ref<ManagedReservation | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
+const confirming = ref(false)
+const cancelling = ref(false)
+const reason = ref('')
+const cancellationMessage = ref('')
+const cancellationError = ref('')
 const sources = {
   user: '本人取消',
   administrator: '管理员取消',
   system: '系统取消',
 }
-watch(loading, (value) => emit('busy', value))
+watch([loading, cancelling], ([reading, writing]) =>
+  emit('busy', reading || writing),
+)
+watch(selected, () => {
+  confirming.value = false
+  reason.value = ''
+})
 async function load() {
   if (loading.value) return
   loading.value = true
@@ -48,6 +59,28 @@ function reset() {
   filters.status = ''
   void load()
 }
+async function revoke() {
+  if (!selected.value?.can_cancel || !reason.value.trim() || cancelling.value)
+    return
+  const id = selected.value.id
+  cancelling.value = true
+  cancellationMessage.value = ''
+  cancellationError.value = ''
+  try {
+    const result = await cancelManagedReservation(
+      props.labId,
+      id,
+      reason.value.trim(),
+    )
+    cancellationMessage.value = `预约 #${id} ${result.message}`
+  } catch (error) {
+    cancellationError.value =
+      error instanceof Error ? error.message : '撤销失败，请刷新预约安排。'
+  } finally {
+    await load()
+    cancelling.value = false
+  }
+}
 onMounted(load)
 </script>
 <template>
@@ -57,10 +90,10 @@ onMounted(load)
   >
     <header>
       <h3>预约安排</h3>
-      <button :disabled="loading" @click="load">刷新安排</button>
+      <button :disabled="loading || cancelling" @click="load">刷新安排</button>
     </header>
     <form class="schedule-filters" @submit.prevent="load">
-      <fieldset :disabled="loading">
+      <fieldset :disabled="loading || cancelling">
         <label>预约日期<input v-model="filters.date" type="date" /></label>
         <label
           >设备（含相关整室预约）<select v-model="filters.equipmentId">
@@ -83,6 +116,12 @@ onMounted(load)
     </form>
     <p>
       日期留空时显示所有日期。设备筛选同时包含相关整室预约；所有时间均为北京时间。
+    </p>
+    <p v-if="cancellationMessage" role="status" class="success">
+      {{ cancellationMessage }}
+    </p>
+    <p v-if="cancellationError" role="alert" class="error">
+      {{ cancellationError }}
     </p>
     <p v-if="loading" role="status">正在读取预约安排…</p>
     <p v-else-if="errorMessage" class="error" role="alert">
@@ -112,6 +151,7 @@ onMounted(load)
               <th scope="row">
                 <button
                   :aria-label="`查看安排 #${item.id}`"
+                  :disabled="cancelling"
                   @click="selected = item"
                 >
                   查看预约 #{{ item.id }}</button
@@ -213,9 +253,49 @@ onMounted(load)
           取消时间：{{
             selected.cancellation.cancelled_at || '未记录'
           }}（北京时间）
-        </p></template
+        </p>
+        <p v-if="selected.cancellation.actor">
+          操作人：{{ selected.cancellation.actor.name }}
+        </p>
+      </template>
+      <form v-if="confirming" class="archive-form" @submit.prevent="revoke">
+        <fieldset :disabled="cancelling">
+          <legend>撤销预约 #{{ selected.id }}</legend>
+          <p>撤销后释放本条预约的时段，并通知预约人。</p>
+          <label
+            >撤销原因<textarea
+              v-model="reason"
+              required
+              maxlength="5000"
+              rows="2"
+            />
+          </label>
+          <button
+            class="danger-button"
+            type="submit"
+            :disabled="!reason.trim()"
+          >
+            确认撤销
+          </button>
+          <button type="button" @click="confirming = false">
+            返回预约详情
+          </button>
+        </fieldset>
+      </form>
+      <button
+        v-else-if="selected.can_cancel"
+        type="button"
+        class="danger-button"
+        @click="confirming = true"
       >
-      <button @click="selected = null">收起安排详情</button>
+        撤销预约
+      </button>
+      <p v-else-if="selected.status === 'confirmed'">
+        {{ selected.cancellation_block_reason }}
+      </p>
+      <button :disabled="cancelling" @click="selected = null">
+        收起安排详情
+      </button>
     </section>
   </section>
 </template>
