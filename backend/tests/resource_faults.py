@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import base64
+import json
 import subprocess
 import time
 
@@ -219,20 +220,63 @@ def check_resource_faults(student, psql):
         assert sql(f'SELECT count(*) FROM fault_reservation_impacts WHERE fault_id={candidate}')=='0'
     finally:sql('DROP TRIGGER reject_fault_event ON fault_events; DROP FUNCTION reject_fault_event()')
 
-    # Booking and disabling share a lock: either the new booking is seen on refresh, or it is refused.
-    racing=fault(admin)
-    p=preview(racing)
-    payload=dict(revision=p['revision'],resource_status=p['resource_status'],decision='disable',opinion='核实故障',
-                 cancel_reservation_ids=p['impact']['cancel_reservation_ids'],retain_reservation_ids=p['impact']['retain_reservation_ids'])
-    with ThreadPoolExecutor(2) as pool:
-        disable=pool.submit(managed,racing,'verify',payload)
-        reserve=pool.submit(student.request,'/api/reservations/equipment',dict(equipment_id=device,date=new_day,start_minute=0,end_minute=30))
-        disabled,booked=disable.result(timeout=10),reserve.result(timeout=10)
-    assert (disabled[0],booked[0]) in [(200,409),(409,201)],(disabled,booked)
-    if booked[0]==201:
-        assert decision(racing)[0]==200
-        new_id=booked[1]['reservation']['id']
-        assert sql(f'SELECT status FROM reservations WHERE id={new_id}')=='cancelled'
+    def verify_payload(fid):
+        p = preview(fid)
+        return dict(revision=p['revision'], resource_status=p['resource_status'], decision='disable',
+                    opinion='核实故障', cancel_reservation_ids=p['impact']['cancel_reservation_ids'],
+                    retain_reservation_ids=p['impact']['retain_reservation_ids'])
+
+    def commit_while_waiting(write_sql, waiting_function, request):
+        # Keep the first business operation uncommitted until the HTTP request waits on its lock.
+        with ThreadPoolExecutor(1) as pool:
+            holder = subprocess.Popen(psql + ['-qAt'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            try:
+                holder.stdin.write(f'BEGIN; {write_sql};\n')
+                holder.stdin.flush()
+                first = json.loads(holder.stdout.readline())
+                pending = pool.submit(request)
+                for _ in range(100):
+                    if int(sql(f"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%{waiting_function}%'")):
+                        break
+                    time.sleep(.02)
+                else:
+                    raise AssertionError(f'{waiting_function} did not wait for the first write')
+                holder.communicate('COMMIT;\n', timeout=5)
+                assert holder.returncode == 0
+                return first, pending.result(timeout=10)
+            finally:
+                if holder.poll() is None:
+                    holder.kill()
+                    holder.communicate(timeout=5)
+
+    booking_first = fault(admin)
+    stale_payload = verify_payload(booking_first)
+    booked, stale = commit_while_waiting(
+        f"SELECT to_jsonb(b) FROM book_equipment({device},'student',{sid},'{new_day}',0,30) b",
+        'manage_fault', lambda: managed(booking_first, 'verify', stale_payload))
+    assert (booked['http_status'], stale[0]) == (201, 409), (booked, stale)
+    new_id = str(booked['reservation_id'])
+    assert detail(booking_first)[1]['fault']['status'] == 'reported'
+    assert sql(f'SELECT status FROM reservations WHERE id={new_id}') == 'confirmed'
+    assert new_id in preview(booking_first)['impact']['cancel_reservation_ids']
+    assert decision(booking_first)[0] == 200
+    booking_receipt = student.request(f'/api/reservations/{new_id}')[1]['reservation']
+    assert booking_receipt['status'] == 'cancelled' and booking_receipt['cancellation']['source'] == 'system'
+    assert any(n['reservation_id'] == new_id and n['cancelled_at']
+               for n in student.request('/api/reservations/me')[1]['notifications'])
+    print('PASS T-028 booking first: booking 201, stale disable 409, refreshed disable 200 and system notification')
+
+    sql(f"UPDATE equipment SET status='active' WHERE id={device}")
+    disable_first = fault(admin)
+    disable_payload = json.dumps(verify_payload(disable_first), ensure_ascii=False)
+    disabled, blocked = commit_while_waiting(
+        f"SELECT manage_fault({disable_first},{lab},'administrator',{aid},'verify',$payload${disable_payload}$payload$::jsonb)",
+        'book_equipment', lambda: student.request('/api/reservations/equipment',
+            dict(equipment_id=device, date=new_day, start_minute=30, end_minute=60)))
+    assert (disabled['http_status'], blocked[0]) == (200, 409), (disabled, blocked)
+    assert sql(f"SELECT count(*) FROM reservations WHERE equipment_id={device} AND booking_date='{new_day}' AND start_minute=30") == '0'
+    print('PASS T-028 disable first: disable 200, waiting booking 409 and no reservation written')
 
     # Arrival and disabling also serialize: a recorded usage survives; an unregistered reservation is cancelled.
     sql(f"UPDATE equipment SET status='active' WHERE id={device}")
@@ -255,7 +299,7 @@ def check_resource_faults(student, psql):
         assert sql(f'SELECT count(*) FROM usage_records WHERE reservation_id={today_booking}')=='0'
     teacher_booking=booking(healthy,days=-4,usage=True,teacher_owner=True)
     assert create(teacher,target=healthy,reservation=teacher_booking)[0]==201
-    print('PASS T-021 booking/disable and arrival/disable concurrency, released slots, teacher reporting and rejected new bookings')
+    print('PASS T-021 arrival/disable concurrency, teacher reporting and rejected new bookings')
 
     # Revoking management while verification waits must take effect before the write.
     holder=subprocess.Popen(psql+['-At'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)

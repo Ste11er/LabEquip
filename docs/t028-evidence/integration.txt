@@ -1,0 +1,62 @@
+PASS direct login, persistent identity upsert, HttpOnly/SameSite cookie, session reload and logout replay
+PASS invalid credentials, unavailable upstream, non-student and malformed input never authenticate
+PASS SMS challenge is session-bound, pending is unauthenticated, wrong code/replay rejected
+PASS Python-created salted passwords verify in C++; Unicode/long passwords, forged roles and invalid input checked
+PASS administrator listing/detail enforced by live DB membership; teacher/student/anonymous/other-admin denied
+PASS membership revocation, staff logout replay and student/local identity switching
+PASS PB-03 cross-lab room/equipment search, combined filters, literal names, metadata, empty results and operating states
+PASS PB-03 authenticated student/teacher catalog, administrator read scope separate from management, logout denial
+PASS PB-03 database failure is an error instead of a misleading empty result
+PASS PB-02 schema upgrade preserves laboratories; repeat schema/optional demo seed does not duplicate records
+PASS PB-04 resource/conditions detail, 48 half-hour slots, opening intersection, adjacent boundaries, cancelled reservations and bidirectional room/device occupancy
+PASS PB-04 lab shutdown, disabled equipment/whole-room restrictions, peer equipment independence, past selection denial, default Shanghai date and leap dates
+PASS PB-04 student/teacher consistency, unauthenticated/missing resource/invalid date handling and database error
+PASS PB-05 student/teacher automatic confirmation, session-owned identity, independent admission/qualification, specific/category grants, revocation and admin denial
+PASS PB-05 invalid/past/cross-day ranges, opening gaps, shutdown, device/whole-room conflicts, cancellation release and midnight boundary
+PASS PB-05 parallel identical requests have one winner, adjacent requests both succeed, room transaction wait uses fresh committed occupancy, PB-04 updates
+PASS PB-05 database failure leaves no reservation, current DB teacher role is rechecked
+PASS PB-06 own equipment/room records, time/status/reasons, missing legacy metadata, system-only notifications and Shanghai cancellation time
+PASS PB-06 teacher/student identity isolation, second-student privacy, foreign/nonexistent detail indistinguishability, forged query, empty records and logout
+PASS PB-06 cancellation changes appear on refresh; database failure remains an error instead of empty records
+PASS PB-07 owner-only device/room cancellation, retained metadata, idempotence, teacher/student isolation and full room occupancy release/rebooking
+PASS PB-07 started/registered-use denial, DB use/cancel invariant, invalid input, lost admission cancellation and preservation of system cancellation
+PASS PB-07 concurrent duplicate cancellation, use-registration wins, cancellation wins, and waiting rebooking sees released occupancy
+PASS PB-07 failed DB transaction leaves confirmation intact; current teacher identity is checked
+PASS PB-02 archives create/edit, unique number, valid ownership/dates, history, public metadata and existing reservation protection
+PASS PB-02 live manager/role checks, relationship edits, tenant isolation and history failure rolls back archive write
+PASS PB-03 half-hour openings, lab/device containment, invalid input, valid-booking protection, independent admission/qualification and student/teacher rules
+PASS PB-03 device classification, category grants, alternative qualifications and multi-lab authorization/cancellation
+PASS PB-03 participant revocation, full-room release, retained begun/registered use and denial of new bookings
+PASS PB-03 booking waits for revocation and reads current committed authorization
+PASS PB-05 room identity/admission, participant validation/canonical snapshots, purpose, operating conditions, privacy and adjacent slots
+PASS PB-05 room/device bidirectional conflicts, cancellation release, room-room and room-device concurrency, midnight boundary
+PASS PB-05 fresh occupancy after lock wait, participant revocation notifications, failed writes and current teacher role
+PASS PB-06 managed room/device schedules, owner identity, status/reasons, Shanghai timestamps, combined filters and room inclusion for device schedules
+PASS PB-06 live management scope and role revocation, no impersonation/cancel privilege, refreshed cancellation visibility, empty results and DB errors
+PASS T-015 ownership, typed identity, canonical snapshots, actual time, privacy, duplicate prevention and cancellation protection
+PASS T-015 room attendance, per-operator device/category qualifications, reserved scope and teacher usage
+PASS T-015 cancelled/future/expired bookings, live resource status, attendance permissions and current teacher role
+PASS T-015 concurrent duplicate registration, authorization after lock wait and failed writes leave no usage record
+PASS T-017 scoped live administrator authorization, checklist types, unique IDs and revision conflicts
+PASS T-017 persisted photo bytes, metadata, size/type validation and owner/manager-only download
+PASS T-017 required checks/photos, actual time and overtime, immutable snapshots, pending acceptance and duplicate protection
+PASS T-017 teacher ownership, empty config, concurrent submit/config edits, live read authorization and atomic rollback
+PASS T-019 live authorization, private reads, submitted-only queue, canonical actor/time, normal acceptance and unchanged checks/resources
+PASS T-019 multi-person assignment, typed identity, result privacy, repeated recheck, reassignment history and all-issues closure without resource restoration
+PASS T-019 self-acceptance after role changes, role namespace isolation and live management revocation
+PASS T-019 concurrent decisions, fresh authorization after lock wait and atomic status/task/history rollback
+PASS T-021 report linkage, canonical identity, report-only availability, malformed input and private/scoped queries
+PASS T-021 optional photo bytes/access, photo revision invalidation and dismissed reports retained without disabling
+PASS T-021 fresh impact confirmation, device/room linkage, atomic notifications, private impacts, ongoing usage handling and post-disable end checks
+PASS T-021 whole-laboratory closure, independent equipment status and preserved whole-room usage
+PASS T-028 booking first: booking 201, stale disable 409, refreshed disable 200 and system notification
+PASS T-028 disable first: disable 200, waiting booking 409 and no reservation written
+PASS T-021 arrival/disable concurrency, teacher reporting and rejected new bookings
+PASS T-021 concurrent verification, transaction rollback and current authorization after lock waits
+PASS T-023 scoped repair, required result, stale revision, rejection and repair history
+PASS T-023 atomic review and restoration, overlapping faults, independent lab/device states and unchanged cancellation
+PASS T-025 scoped timeline, midnight bounds and linked archive, usage, rectification and repair events
+PASS T-026 final rectification recheck marks the completed handover in history
+PASS T-025 stable pagination and immediate scope revocation
+PASS failed local identity write never creates an authenticated session
+PASS local login independent of CAS adapter; DB failure does not create local login state

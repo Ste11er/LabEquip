@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { loadArchives, saveArchive } from '../api/archives'
-import type {
-  Archives,
-  ArchiveHistory,
-  ArchiveSnapshot,
-  EquipmentArchive,
-} from '../types/archives'
+import type { Archives, EquipmentArchive } from '../types/archives'
 import type { AuthenticatedUser, ManagedLab } from '../types/auth'
+import {
+  archiveActionLabels,
+  archiveChanges,
+  managerNames,
+} from './archiveHistory'
 import FaultsView from './FaultsView.vue'
 import ResourceConditionsView from './ResourceConditionsView.vue'
+import ResourceHistoryView from './ResourceHistoryView.vue'
 import ReservationScheduleView from './ReservationScheduleView.vue'
 import UsageChecklistView from './UsageChecklistView.vue'
 import UsageAcceptanceView from './UsageAcceptanceView.vue'
@@ -31,6 +32,7 @@ const tab = ref<
   | 'acceptance'
   | 'faults'
   | 'history'
+  | 'operating-history'
 >('laboratory')
 const workspaceBusy = ref(false)
 const busy = ref(false)
@@ -64,20 +66,6 @@ const fields = [
   { key: 'responsible_person', label: '设备负责人', type: 'text' },
   { key: 'purpose', label: '用途', type: 'text' },
 ] as const
-const labels: Record<string, string> = {
-  code: '编号',
-  name: '名称',
-  location: '位置',
-  purpose: '用途',
-  model: '型号',
-  purchased_on: '购入日期',
-  accepted_on: '验收日期',
-  responsible_person: '负责人',
-  qualification_requirement: '设备资格要求',
-  laboratory_id: '归属实验室',
-  status: '运行状态',
-}
-
 async function refresh() {
   if (!labId.value) {
     data.value = null
@@ -141,40 +129,6 @@ async function save(action: 'laboratory' | 'equipment' | 'managers') {
     busy.value = false
   }
   if (saved) await refresh()
-}
-function describe(value: unknown) {
-  return value === null || value === undefined || value === ''
-    ? '未填写'
-    : String(value)
-}
-function snapshotField(snapshot: ArchiveSnapshot, key: string) {
-  return snapshot && !Array.isArray(snapshot) ? snapshot[key] : undefined
-}
-function managerNames(snapshot: ArchiveSnapshot) {
-  if (!Array.isArray(snapshot)) return '无'
-  return (
-    snapshot
-      .map((id) => {
-        const person = data.value?.administrator_options.find(
-          (a) => a.id === id,
-        )
-        return person ? `${person.name}（${person.account}）` : id
-      })
-      .join('、') || '无'
-  )
-}
-function changes(item: ArchiveHistory) {
-  return Object.entries(labels)
-    .filter(
-      ([key]) =>
-        snapshotField(item.before_data, key) !==
-        snapshotField(item.after_data, key),
-    )
-    .map(([key, label]) => ({
-      label,
-      before: describe(snapshotField(item.before_data, key)),
-      after: describe(snapshotField(item.after_data, key)),
-    }))
 }
 onMounted(() => {
   labId.value = props.laboratories[0]?.id || ''
@@ -265,6 +219,13 @@ onMounted(() => {
           @click="tab = 'faults'"
         >
           故障与停用
+        </button>
+        <button
+          :aria-pressed="tab === 'operating-history'"
+          :disabled="busy || workspaceBusy"
+          @click="tab = 'operating-history'"
+        >
+          运行历史
         </button>
       </nav>
       <div v-if="tab === 'laboratory'">
@@ -413,6 +374,13 @@ onMounted(() => {
         ]"
         @busy="workspaceBusy = $event"
       />
+      <ResourceHistoryView
+        v-else-if="tab === 'operating-history'"
+        :key="labId"
+        :lab-id="labId"
+        :equipment="data.equipment"
+        :administrators="data.administrator_options"
+      />
       <div v-else>
         <h3>变更历史</h3>
         <p>以下时间均为北京时间。</p>
@@ -424,22 +392,22 @@ onMounted(() => {
         >
           <summary>
             {{ item.recorded_at }} · {{ item.actor_name }} ·
-            {{
-              {
-                laboratory: '实验室资料',
-                equipment: '设备档案',
-                managers: '管理员关系',
-              }[item.action]
-            }}
+            {{ archiveActionLabels[item.action] }}
           </summary>
           <p v-if="item.action === 'managers'">
-            {{ managerNames(item.before_data) }} →
-            {{ managerNames(item.after_data) }}
+            {{ managerNames(item.before_data, data.administrator_options) }} →
+            {{ managerNames(item.after_data, data.administrator_options) }}
           </p>
           <dl v-else>
-            <div v-for="change in changes(item)" :key="change.label">
+            <div
+              v-for="change in archiveChanges(
+                item.before_data,
+                item.after_data,
+              )"
+              :key="change.label"
+            >
               <dt>{{ change.label }}</dt>
-              <dd>{{ change.before }} → {{ change.after }}</dd>
+              <dd>{{ change.value }}</dd>
             </div>
           </dl>
         </details>

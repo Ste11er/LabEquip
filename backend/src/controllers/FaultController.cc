@@ -120,7 +120,7 @@ void registerFaultController(const drogon::orm::DbClientPtr &database)
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string lab) {
             faultRequest(database, request, std::move(callback), "", lab, "managed");
         }, {drogon::Get});
-    for (const auto &operation : {"impact", "verify", "handling"})
+    for (const auto &operation : {"impact", "verify", "handling", "repair", "repair-review"})
         drogon::app().registerHandler(std::string("/api/admin/labs/{1}/faults/{2}/") + operation,
             [database, operation = std::string(operation)](const drogon::HttpRequestPtr &request, Callback &&callback,
                                                          std::string lab, std::string id) {

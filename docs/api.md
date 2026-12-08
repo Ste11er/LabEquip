@@ -434,13 +434,13 @@
 }
 ```
 
-服务端在实验室锁内重新检查当前权限、故障版本、资源状态及影响清单。未提供确认清单返回 400，状态、版本或清单变化返回 409，须重新预览并由用户确认；不自动重试。补充照片、新增或取消预约、登记实际使用均可能使原预览过期。
+服务端在实验室锁内重新检查当前权限、故障版本、资源状态及影响清单。未提供确认清单返回 400，状态、版本或清单变化返回 409，须重新预览并由用户确认。不自动重试。补充照片、新增或取消预约、登记实际使用均可能使原预览过期。
 
 单台设备停用只把该设备设为 `disabled`，影响对应设备和本室整室预约；关闭实验室只把实验室设为 `disabled`，影响整室及所有室内设备预约。两种操作都阻止受影响资源的新预约和开始登记，其他设备自身状态不被改写。
 
 尚未登记实际使用、且预约结束时间仍在未来的受影响记录会被取消；这也包括已到预约开始时间但尚未登记的记录。取消记录保存 `cancellation_source: "system"`、含故障编号和核实意见的原因、统一的取消时间，并通过原有本人预约接口生成站内通知。已取消或已过期且未使用的预约不被覆盖。
 
-有使用记录的预约保留；超出预约时段仍为 `in_progress` 的记录也保留并标记受影响。故障详情的 `impacts` 返回 `reservation_id`、`usage_id`、`effect`（`cancelled`／`retained`）、`handling_note`、`handled_by`、`handled_at`。已有使用详情增加 `fault_impacts`，包含 `fault_id`、`effect` 及处置字段。使用状态、时间、结束快照与验收均不因停用改写，已开始的负责人仍可提交结束检查。
+预约尚未结束且已有使用记录时，预览会保留该预约。超出预约时段但仍为 `in_progress` 的使用也会保留并标记受影响。故障详情的 `impacts` 返回 `reservation_id`、`usage_id`、`effect`（`cancelled`／`retained`）、`handling_note`、`handled_by`、`handled_at`。使用详情通过 `fault_impacts` 返回 `fault_id`、`effect` 及处置字段。已开始的负责人可继续提交结束检查。
 
 ### 已开始使用的处置
 
@@ -456,7 +456,60 @@
 
 `history` 按编号顺序返回 `id`、`action`、`reservation_id`、`actor`、`details`、`recorded_at`。动作包括 `report`、`attachment`、`dismiss`、`disable`、`handling`。停用事件保留意见、原资源状态及取消／保留编号；普通用户的历史会隐藏他人预约编号和处置记录。
 
-停用、取消、影响标记与历史写入在同一事务提交；失败返回 503，全部回滚，不产生单独的通知写入。预约、开始使用与停用按实验室串行处理，并发新增预约或登记可能使原影响清单过期。参数错误返回 400，流程状态或版本冲突返回 409；响应不确定时先 GET 原记录核对。维修与恢复由 PB-11 处理，已取消预约不自动恢复。
+停用、取消、影响标记与历史写入在同一事务提交。失败返回 503，全部回滚，通知直接读取已取消的预约。预约、开始使用与停用按实验室串行处理，并发新增预约或登记可能使原影响清单过期。参数错误返回 400，流程状态或版本冲突返回 409。响应不确定时先 GET 原记录核对。
+
+## 维修复查与恢复（PB-11，T-023）
+
+| 方法与路径 | 请求 |
+| --- | --- |
+| `POST /api/admin/labs/{lab}/faults/{id}/repair` | `{"revision":1,"responsible_person":"王工","result":"已更换损坏部件并完成测试。"}` |
+| `POST /api/admin/labs/{lab}/faults/{id}/repair-review` | `{"revision":2,"decision":"pass","opinion":"功能和安全检查均通过。"}` |
+
+两项操作均限当前实验室的管理员，成功返回 200、更新后的 `fault` 和 `timezone`。维修责任人填写实际处理人的姓名，可记录线下维修人员。系统从会话记录登记人和复查人。责任人为 1—200 字符，结果和意见为 1—5000 字符。参数错误返回 400，未登录返回 401，无管理权限返回 403，故障缺失或不属于路径实验室返回 404，故障或维修状态不符、资源未停用或版本过期返回 409。
+
+已确认且资源停用的故障可登记维修结果，状态为 `pending_review`。管理员复查可提交 `pass` 或 `fail`。不通过时状态为 `rejected`，资源继续停用，重新登记结果后可再次复查。通过时状态为 `passed`。同一资源的已确认故障全部通过后，服务端恢复该资源的自身状态。设备恢复后，所属实验室若仍关闭，设备依然不可预约。实验室恢复后，仍停用的设备继续禁止单台预约，并阻止整室预约。已取消预约继续显示取消状态和原通知。
+
+现有故障详情和列表包含 `repair`，尚未登记维修时为 `null`。该对象返回 `responsible_person`、`result`、`status`、`recorded_by`、`recorded_at`、`reviewed_by`、`reviewed_at` 和 `review_opinion`。历次登记和复查保存在 `history`，动作分别为 `repair` 和 `repair_review`。复查事件的 `details.resource_restored` 标记本次操作是否恢复了目标资源。故障的 `status` 仍表示原核实结论，资源当前状态见 `resource.status` 和 `resource.laboratory_status`。
+
+维修结果、故障版本、资源状态与历史在同一事务处理，并与停用及预约共用实验室锁。失败时返回 503，事务回滚。响应不确定时先读取故障详情。
+
+## 运行历史（PB-12，T-025）
+
+`GET /api/admin/labs/{id}/history` 返回指定实验室的运行历史。仅当前管理该实验室的管理员可查询，每次请求检查管理关系。
+
+| 可选参数 | 含义 |
+| --- | --- |
+| `equipment_id` | 本实验室的设备 ID。省略时查询整间实验室及所有设备。指定时返回该设备记录和实验室级记录，包括整室预约。 |
+| `from`、`to` | `YYYY-MM-DD`，按北京时间筛选事件发生日期，包含起止日期，可单独指定任一端。 |
+| `offset` | 从 `0` 起的记录偏移量，默认 `0`。用上次响应的 `next_offset` 读取下一页。 |
+
+成功响应包含 `events`、`timezone`（`Asia/Shanghai`）和 `next_offset`。每页最多 50 条，按事件时间倒序排列，同一时刻按记录类型和编号固定排序。最后一页的 `next_offset` 为 `null`。
+
+每条事件包含唯一 `id`、`kind`、`action`、北京时间 `occurred_at`、`resource`（`type`、`id`、`code`、`name`）、`actor` 和 `details`。`reservation_id`、`usage_id`、`rectification_id` 和 `fault_id` 标识已关联的记录，缺失时为 `null`。没有保存操作人的历史记录会返回 `actor: null`。
+
+| `kind` | 记录内容 |
+| --- | --- |
+| `archive` | 档案变更前后的资料。 |
+| `reservation` | 预约时段和取消。`scheduled` 的时间为预约时段开始时间，`cancelled` 的时间为实际取消时间。 |
+| `usage`、`handover` | 实际开始使用和提交结束交接，保留登记时间、人员和检查结果。 |
+| `acceptance`、`rectification` | 使用验收及整改分派、处理与复查，保留意见、责任人和处理结果。整改复查通过时用 `details.handover_completed` 标记这次复查是否完成整项交接。 |
+| `fault`、`repair` | 故障上报、核实、现场处置、维修及恢复复查。 |
+
+查询参数无效返回 400，未登录返回 401，无该实验室管理权限返回 403，设备不存在或不属于路径实验室返回 404。
+
+## 交接、故障与实验室关闭联动（T-027）
+
+在项目目录加载 `.env` 并执行 `python3 database/seed_verification.py`。本批次的登录账号、实验室、预约与故障编号见 `.verification` 下生成的清单。以下路径中的 `{lab}` 为实验室 ID，`{fault}` 为故障 ID，`{reservation}` 为预约 ID。
+
+| 场景 | 角色及请求 | 核对结果 |
+| --- | --- | --- |
+| B 室示波器待核实 | 管理员 `GET /api/admin/labs/{lab}/faults/{fault}/impact`，核对清单后 `POST /api/admin/labs/{lab}/faults/{fault}/verify` | 上报时设备仍可预约。确认停用后，清单中的未开始预约取消，故障详情记录受影响编号。 |
+| C 室已关闭 | 教师 `GET /api/reservations/me`，管理员 `GET /api/faults/{fault}` | 两项预约分别为整室和设备预约，均因故障系统取消。通知给出原因和时间，故障详情的 `impacts` 可按 `reservation_id` 对照。`resource.status` 与 `resource.laboratory_status` 均表示 C 室当前状态。 |
+| C 室保留的使用 | 教师 `GET` 后 `POST /api/reservations/{reservation}/handover` | `usage.fault_impacts` 包含故障编号和现场处置。教师按 `checklist.revision` 提交实际结束时间及检查结果，`usage.status` 变为 `pending_acceptance`。 |
+| C 室验收 | 管理员 `GET /api/reservations/{reservation}/acceptance`，按 `usage.review_revision` 执行 `POST /api/admin/labs/{lab}/handovers/{reservation}/review`，`action` 为 `accept` | `usage.status` 变为 `completed`。管理员可在 `GET /api/admin/labs/{lab}/history` 按预约编号核对使用、提交与验收，并按故障编号核对关闭和处置。 |
+| C 室恢复 | 管理员读取故障详情并分别按最新 `fault.revision` 调用 `POST /api/admin/labs/{lab}/faults/{fault}/repair` 和 `POST /api/admin/labs/{lab}/faults/{fault}/repair-review` | 唯一的已确认故障复查通过后，`history` 的 `repair_review` 事件标记 `details.resource_restored: true`。资源重新可预约，已取消的预约保留取消状态。 |
+
+故障与验收各用自己的版本号。停用确认遇到 409 时，重新读取故障详情和停用预览。验收遇到 409 时，重新读取该使用的验收详情。
 
 ## 管理员实验室范围
 

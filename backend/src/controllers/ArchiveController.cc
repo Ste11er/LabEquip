@@ -24,10 +24,43 @@ void archiveRequest(const drogon::orm::DbClientPtr &database,
         Json::Value body; body["message"] = message; reply(status, body);
     };
     const auto user = request->session()->get<Json::Value>("user");
+    const bool history = operation == "history" && request->method() == drogon::Get;
     if (user.isNull()) { fail(401, "请先登录。"); return; }
-    if (user["role"] != "administrator") { fail(403, "仅管理员可以维护档案。"); return; }
-    if (id.empty() || id.size() > 18 || !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); }))
+    if (user["role"] != "administrator")
+    { fail(403, history ? "仅管理员可以查询运行历史。" : "仅管理员可以维护档案。"); return; }
+    const auto digits = [](const std::string &value) {
+        return std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c); });
+    };
+    if (id.empty() || id.size() > 18 || !digits(id))
     { fail(400, "实验室编号无效。"); return; }
+    const auto readResult = [reply](const drogon::orm::Result &rows) {
+        Json::Value body; Json::CharReaderBuilder reader; std::string errors;
+        std::istringstream stream(rows[0]["body"].as<std::string>());
+        Json::parseFromStream(reader, stream, &body, &errors);
+        const auto status = body["http_status"].asInt(); body.removeMember("http_status");
+        reply(status, body);
+    };
+    if (history)
+    {
+        const auto from = request->getParameter("from");
+        const auto to = request->getParameter("to");
+        const auto equipment = request->getParameter("equipment_id");
+        const auto offset = request->getParameter("offset");
+        if ((!from.empty() && !validDate(from)) || (!to.empty() && !validDate(to)) ||
+            (!from.empty() && !to.empty() && from > to))
+        { fail(400, "请输入有效的 YYYY-MM-DD 日期，开始日期须早于或等于结束日期。"); return; }
+        if (!equipment.empty() && (equipment.size() > 18 || !digits(equipment) || equipment.front() == '0'))
+        { fail(400, "设备编号无效。"); return; }
+        if (offset.size() > 9 || !digits(offset))
+        { fail(400, "分页偏移量无效。"); return; }
+        database->execSqlAsync(
+            "SELECT resource_operating_history($1,$2,NULLIF($3,'')::bigint,NULLIF($4,'')::date,"
+            "NULLIF($5,'')::date,COALESCE(NULLIF($6,'')::integer,0))::text AS body",
+            readResult, [fail](const drogon::orm::DrogonDbException &) {
+                fail(503, "运行历史暂不可用，请稍后重试。");
+            }, user["id"].asString(), id, equipment, from, to, offset);
+        return;
+    }
     Json::Value body(Json::objectValue);
     if (operation != "overview")
     {
@@ -50,19 +83,17 @@ void archiveRequest(const drogon::orm::DbClientPtr &database,
     Json::StreamWriterBuilder writer; writer["indentation"] = "";
     database->execSqlAsync(conditions ? "SELECT resource_conditions($1,$2,$3,$4::jsonb)::text AS body" :
         "SELECT resource_archives($1,$2,$3,$4::jsonb)::text AS body",
-        [reply](const drogon::orm::Result &rows) {
-            Json::Value body; Json::CharReaderBuilder reader; std::string errors;
-            std::istringstream stream(rows[0]["body"].as<std::string>());
-            Json::parseFromStream(reader, stream, &body, &errors);
-            const auto status = body["http_status"].asInt(); body.removeMember("http_status");
-            reply(status, body);
-        }, [fail](const drogon::orm::DrogonDbException &) {
+        readResult, [fail](const drogon::orm::DrogonDbException &) {
             fail(503, "档案服务暂不可用，请刷新确认保存结果。");
         }, user["id"].asString(), id, operation, Json::writeString(writer, body));
 }
 }
 void registerArchiveController(const drogon::orm::DbClientPtr &database)
 {
+    drogon::app().registerHandler("/api/admin/labs/{1}/history",
+        [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
+            archiveRequest(database, request, std::move(callback), id, "history");
+        }, {drogon::Get});
     drogon::app().registerHandler("/api/admin/labs/{1}/conditions",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
             archiveRequest(database, request, std::move(callback), id, "overview", true);
