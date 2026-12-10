@@ -14,7 +14,8 @@ std::string clockTime(int minute)
 
 void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
                               const std::string &type, const std::string &id,
-                              const std::string &date,
+                              const std::string &date, const std::string &role,
+                              const std::string &userId, const std::string &rescheduleId,
                               std::function<void(const Json::Value &)> success,
                               std::function<void()> failure)
 {
@@ -35,6 +36,17 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
             SELECT *, COALESCE(NULLIF($3, '')::date,
                                (now() AT TIME ZONE 'Asia/Shanghai')::date) AS day
             FROM resources WHERE type=$1 AND id::text=$2
+        ), owner AS (
+            SELECT CASE WHEN $4='student' THEN $5::BIGINT END AS student_id,
+                   CASE WHEN $4='teacher' THEN $5::BIGINT END AS local_account_id
+        ), ignored_booking AS (
+            SELECT b.id FROM reservations b CROSS JOIN owner o CROSS JOIN target r
+            WHERE b.id=NULLIF($6,'')::BIGINT AND b.status='confirmed'
+                  AND (b.student_id=o.student_id OR b.local_account_id=o.local_account_id)
+                  AND ((r.type='laboratory' AND b.laboratory_id=r.id)
+                       OR (r.type='equipment' AND b.equipment_id=r.id))
+                  AND (b.booking_date+b.start_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'>now()
+                  AND NOT EXISTS (SELECT 1 FROM usage_records u WHERE u.reservation_id=b.id)
         ), states AS (
             SELECT r.*, minute AS start_minute, minute+30 AS end_minute,
                 (r.day + minute * interval '1 minute') AT TIME ZONE 'Asia/Shanghai' > now() AS future,
@@ -56,10 +68,18 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
                           AND o.start_minute<=minute AND o.end_minute>=minute+30
                 )) AS opened,
                 EXISTS (
+                    SELECT 1 FROM reservations b CROSS JOIN owner o
+                    WHERE b.booking_date=r.day AND b.status='confirmed'
+                          AND b.start_minute<minute+30 AND b.end_minute>minute
+                          AND (b.student_id=o.student_id OR b.local_account_id=o.local_account_id)
+                          AND b.id NOT IN (SELECT id FROM ignored_booking)
+                ) AS owner_occupied,
+                EXISTS (
                     SELECT 1 FROM reservations b
                     LEFT JOIN equipment e ON e.id=b.equipment_id
                     WHERE b.booking_date=r.day AND b.status='confirmed'
                           AND b.start_minute<minute+30 AND b.end_minute>minute
+                          AND b.id NOT IN (SELECT id FROM ignored_booking)
                           AND (b.laboratory_id=r.laboratory_id
                                OR (r.type='equipment' AND b.equipment_id=r.id)
                                OR (r.type='laboratory' AND e.laboratory_id=r.laboratory_id))
@@ -68,7 +88,7 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
         )
         SELECT *, CASE WHEN disabled_reason<>'' THEN 'disabled'
                        WHEN NOT opened THEN 'not_open'
-                       WHEN occupied THEN 'occupied'
+                       WHEN owner_occupied OR occupied THEN 'occupied'
                        ELSE 'free' END AS slot_status
         FROM states ORDER BY start_minute
     )SQL",
@@ -109,6 +129,7 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
                 slot["selectable"] = state == "free" && future;
                 if (state == "disabled") slot["reason"] = item["disabled_reason"].as<std::string>();
                 else if (state == "not_open") slot["reason"] = "未在实验室及资源开放时段内";
+                else if (item["owner_occupied"].as<bool>()) slot["reason"] = "与您已有的预约重叠";
                 else if (state == "occupied") slot["reason"] = "与有效整室或设备预约冲突";
                 else if (!future) slot["reason"] = "时段已开始或已结束";
                 else slot["reason"] = "";
@@ -116,6 +137,6 @@ void loadResourceAvailability(const drogon::orm::DbClientPtr &database,
             }
             success(body);
         },
-        [failure](const drogon::orm::DrogonDbException &) { failure(); }, type, id, date);
+        [failure](const drogon::orm::DrogonDbException &) { failure(); }, type, id, date, role, userId, rescheduleId);
 }
 }

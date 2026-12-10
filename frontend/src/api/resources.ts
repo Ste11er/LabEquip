@@ -37,6 +37,10 @@ const submissionErrors = {
     network: '撤销结果暂无法确认，请刷新预约安排。',
     response: '撤销响应无效，请刷新预约安排确认状态。',
   },
+  reschedule: {
+    network: '改约结果暂无法确认，请刷新本人预约。',
+    response: '改约响应无效，请刷新本人预约确认结果。',
+  },
 }
 
 async function request<T>(
@@ -97,9 +101,28 @@ export function resourceDetail(
   type: Resource['type'],
   id: string,
   date = '',
+  rescheduleId = '',
 ): Promise<ResourceDetail> {
-  const query = date ? `?${new URLSearchParams({ date })}` : ''
-  return request(`/resources/${type}/${encodeURIComponent(id)}${query}`)
+  const query = new URLSearchParams()
+  if (date) query.set('date', date)
+  if (rescheduleId) query.set('reschedule_id', rescheduleId)
+  return request(
+    `/resources/${type}/${encodeURIComponent(id)}${query.size ? '?' + query : ''}`,
+  )
+}
+
+export function rescheduleReservation(
+  id: string,
+  interval: Pick<
+    EquipmentReservationInput,
+    'date' | 'start_minute' | 'end_minute'
+  >,
+): Promise<{ message: string }> {
+  return request(
+    `/reservations/${encodeURIComponent(id)}/reschedule`,
+    interval,
+    'reschedule',
+  )
 }
 
 export async function bookEquipment(

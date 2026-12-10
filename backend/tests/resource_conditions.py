@@ -17,7 +17,7 @@ def check_conditions(student, psql):
     sql(f"INSERT INTO administrator_labs VALUES({aid},{lab})")
     sql(f"INSERT INTO equipment(code,name,laboratory_id,qualification_requirement) VALUES ('COND-E1','普通设备',{lab},''),('COND-E2','培训设备',{lab},'须培训'),('COND-E3','另一台培训设备',{lab},'须培训'),('COND-E4','外室设备',{other},'须培训')")
     devices={n:sql(f"SELECT id FROM equipment WHERE code='COND-E{n}'") for n in range(1,5)}
-    tomorrow=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+1")
+    tomorrow=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+11")
     path=f'/api/admin/labs/{lab}/conditions'
     def save(action,body,client=admin): return client.request(path+'/'+action,body)
     def read():
@@ -50,7 +50,7 @@ def check_conditions(student, psql):
     assert len([o for o in read()['openings'] if o['resource_type']=='equipment' and o['resource_id']==devices[1]])==1
     assert book(2)[0]==403
     assert permission(kind='qualification',device=devices[2])[0]==200
-    status,body,_=book(2); assert status==201,body; trained=body['reservation']['id']
+    status,body,_=book(2,start=750,end=780); assert status==201,body; trained=body['reservation']['id']
     assert book(2,start=630,end=660,client=teacher)[0]==403
     assert permission(tid,'teacher','qualification',device=devices[2])[0]==200
     assert book(2,start=630,end=660,client=teacher)[0]==201
@@ -111,3 +111,38 @@ def check_conditions(student, psql):
         assert pending.result()[0]==403
     holder.wait(timeout=5)
     print('PASS PB-03 booking waits for revocation and reads current committed authorization')
+
+    # Keep both sides of a partial removal, and reject stale previews or removal over a booking.
+    def interval(start, end):
+        return {'start_minute':start, 'end_minute':end}
+    before=read()['openings']
+    cut=dict(date=tomorrow,windows=[interval(540,660),interval(720,1020)])
+    status,preview,_=save('opening',dict(cut,preview=True))
+    assert status==200,preview
+    confirmation=preview['confirmation']
+    assert confirmation['removed']==[interval(660,720)]
+    assert len(confirmation['impacts'])==3 and read()['openings']==before
+    assert confirmation['impacts'][0]['remaining']==cut['windows']
+    assert save('opening',cut)[0]==409
+    assert openings(devices[2],[interval(540,690)])[0]==200
+    adjusted=read()['openings']
+    assert save('opening',dict(cut,confirmation=confirmation))[0]==409
+    assert read()['openings']==adjusted
+    confirmation=save('opening',dict(cut,preview=True))[1]['confirmation']
+    assert save('opening',dict(cut,confirmation=confirmation))[0]==200
+    after=read()['openings']
+    assert [(o['start_minute'],o['end_minute']) for o in after
+            if o['resource_id']==devices[1] and o['resource_type']=='equipment']==[(540,660),(720,1020)]
+    blocked=dict(date=tomorrow,windows=[])
+    confirmation=save('opening',dict(blocked,preview=True))[1]['confirmation']
+    status,body,_=save('opening',dict(blocked,confirmation=confirmation))
+    assert status==409 and '有效预约' in body['message'] and read()['openings']==after
+    # On a different date a complete removal clears the room and its devices only.
+    day=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+14")
+    assert openings(day=day)[0]==200 and openings(devices[1],day=day)[0]==200
+    clear=dict(date=day,windows=[])
+    confirmation=save('opening',dict(clear,preview=True))[1]['confirmation']
+    assert len(confirmation['impacts'])==1 and confirmation['impacts'][0]['remaining']==[]
+    assert save('opening',dict(clear,confirmation=confirmation))[0]==200
+    assert read()['openings']==after
+    print('PASS T-032 confirmation, partial and complete linked removal, stale preview and effective reservation rollback')

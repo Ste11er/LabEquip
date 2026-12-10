@@ -42,15 +42,19 @@ void registerResourceController(const drogon::orm::DbClientPtr &database)
         [database](const drogon::HttpRequestPtr &request, Callback &&callback,
                    std::string type, std::string id) {
             if (!loggedIn(request, callback)) return;
+            const auto user = request->session()->get<Json::Value>("user");
             const auto date = request->getParameter("date");
+            const auto rescheduleId = request->getParameter("reschedule_id");
             if ((type != "laboratory" && type != "equipment") || id.empty() || id.size() > 18 ||
                 !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); }) ||
-                (!date.empty() && !validDate(date)))
+                (!date.empty() && !validDate(date)) || rescheduleId.size() > 18 ||
+                !std::all_of(rescheduleId.begin(), rescheduleId.end(), [](unsigned char c) { return std::isdigit(c); }))
             {
                 error(callback, 400, "资源类型、编号或日期无效，日期请使用 YYYY-MM-DD。");
                 return;
             }
-            loadResourceAvailability(database, type, id, date,
+            loadResourceAvailability(database, type, id, date, user["role"].asString(),
+                user["id"].asString(), rescheduleId,
                 [callback](const Json::Value &body) {
                     if (body.isNull()) error(callback, 404, "未找到该资源。");
                     else respond(callback, 200, body);

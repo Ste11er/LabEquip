@@ -205,7 +205,7 @@ BEGIN
     PERFORM pg_temp.expect_response(review_usage(booking,lab_a,'administrator',promoted,'accept',
         jsonb_build_object('revision',0,'opinion','自行验收应被拒绝。')),403);
 
-    SELECT to_jsonb(r) INTO response FROM book_equipment(device_target,'teacher',teacher,today+1,540,600) r;
+    SELECT to_jsonb(r) INTO response FROM book_equipment(device_target,'teacher',teacher,today+1,720,780) r;
     response := pg_temp.expect_response(response,201);
     booking := (response->>'reservation_id')::BIGINT;
     INSERT INTO seed_scenarios VALUES('待核实设备的预约',booking,'B 室示波器仍可预约。确认停用后，此预约应取消并出现站内通知。');
@@ -219,10 +219,10 @@ BEGIN
     END IF;
     INSERT INTO seed_faults VALUES('设备故障待核实',device_fault,'可先预览停用影响，再确认停用、登记维修和复查。');
 
-    SELECT to_jsonb(r) INTO response FROM book_laboratory(lab_c,'teacher',teacher,today+1,540,600,'验证关闭影响','[]') r;
+    SELECT to_jsonb(r) INTO response FROM book_laboratory(lab_c,'teacher',teacher,today+1,780,840,'验证关闭影响','[]') r;
     response := pg_temp.expect_response(response,201);
     future_room := (response->>'reservation_id')::BIGINT;
-    SELECT to_jsonb(r) INTO response FROM book_equipment(closure_device,'teacher',teacher,today+1,600,660) r;
+    SELECT to_jsonb(r) INTO response FROM book_equipment(closure_device,'teacher',teacher,today+1,840,900) r;
     response := pg_temp.expect_response(response,201);
     future_device := (response->>'reservation_id')::BIGINT;
 

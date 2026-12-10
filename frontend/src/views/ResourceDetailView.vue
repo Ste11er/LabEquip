@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { bookEquipment, bookLaboratory, resourceDetail } from '../api/resources'
+import {
+  bookEquipment,
+  bookLaboratory,
+  rescheduleReservation,
+  resourceDetail,
+} from '../api/resources'
 import type {
+  MyReservation,
   Resource,
   ResourceDetail,
   ResourceSlot,
@@ -11,10 +17,14 @@ import { selectSlot } from './slotSelection'
 import type { SlotRange } from './slotSelection'
 import ClassRosterImport from './ClassRosterImport.vue'
 
-const props = defineProps<{ resource: Resource; canBookEquipment: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{
+  resource: Pick<Resource, 'type' | 'id' | 'name'>
+  canBookEquipment: boolean
+  rescheduling?: MyReservation
+}>()
+const emit = defineEmits<{ close: []; rescheduled: [message: string] }>()
 const detail = ref<ResourceDetail | null>(null)
-const date = ref('')
+const date = ref(props.rescheduling?.date || '')
 const loading = ref(true)
 const errorMessage = ref('')
 const selectionError = ref('')
@@ -48,6 +58,7 @@ async function load() {
       props.resource.type,
       props.resource.id,
       date.value,
+      props.rescheduling?.id,
     )
     date.value = detail.value.date
   } catch (error) {
@@ -93,11 +104,18 @@ async function reserve() {
   bookingError.value = ''
   bookingSuccess.value = ''
   const summary = chosen.value
+  let rescheduled = false
   try {
     const interval = {
       date: detail.value.date,
       start_minute: detail.value.slots[selection.value.start].start_minute,
       end_minute: detail.value.slots[selection.value.end].end_minute,
+    }
+    if (props.rescheduling) {
+      await rescheduleReservation(props.rescheduling.id, interval)
+      rescheduled = true
+      emit('rescheduled', `预约 #${props.rescheduling.id} 已改至 ${summary}。`)
+      return
     }
     const receipt =
       props.resource.type === 'equipment'
@@ -121,7 +139,7 @@ async function reserve() {
     bookingError.value =
       error instanceof Error ? error.message : '预约提交失败，请刷新状态。'
   } finally {
-    await load()
+    if (!rescheduled) await load()
     submitting.value = false
   }
 }
@@ -132,11 +150,18 @@ onMounted(load)
 <template>
   <section class="resource-detail" aria-labelledby="resource-detail-heading">
     <header>
-      <h3 id="resource-detail-heading">{{ resource.name }} · 详情与时段</h3>
+      <h3 id="resource-detail-heading">
+        {{ resource.name }} · {{ rescheduling ? '改约' : '详情与时段' }}
+      </h3>
       <button type="button" :disabled="submitting" @click="emit('close')">
-        关闭详情
+        {{ rescheduling ? '返回预约详情' : '关闭详情' }}
       </button>
     </header>
+    <p v-if="rescheduling">
+      原时段：{{ rescheduling.date }} {{ rescheduling.start_time }}—{{
+        rescheduling.end_time
+      }}（北京时间）
+    </p>
     <form @submit.prevent="load">
       <label for="resource-date">查看日期（北京时间）</label>
       <input
@@ -275,10 +300,16 @@ onMounted(load)
       >
         <fieldset :disabled="submitting || date !== detail.date">
           <legend>
-            {{ resource.type === 'laboratory' ? '整室预约安排' : '设备预约' }}
+            {{
+              rescheduling
+                ? '选择新时段'
+                : resource.type === 'laboratory'
+                  ? '整室预约安排'
+                  : '设备预约'
+            }}
           </legend>
           <p>{{ chosen }}</p>
-          <template v-if="resource.type === 'laboratory'">
+          <template v-if="!rescheduling && resource.type === 'laboratory'">
             <label
               >实验用途<textarea
                 v-model="purpose"
@@ -335,9 +366,11 @@ onMounted(load)
             {{
               submitting
                 ? '正在提交…'
-                : resource.type === 'laboratory'
-                  ? '提交整室预约'
-                  : '提交设备预约'
+                : rescheduling
+                  ? '确认改约'
+                  : resource.type === 'laboratory'
+                    ? '提交整室预约'
+                    : '提交设备预约'
             }}
           </button>
         </fieldset>

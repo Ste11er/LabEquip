@@ -9,7 +9,7 @@ import time
 def check_laboratory_reservations(student, psql):
     def sql(statement):
         return subprocess.check_output(psql+['-Atc',statement],text=True).strip()
-    day=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+1")
+    day=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+12")
     yesterday=sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date-1")
     sid=student.request('/me')[1]['user']['id']; campus=student.request('/me')[1]['user']['campus_id']
     teacher=type(student)(); teacher.request('/local/login',{'account':'teacher-a','password':'Teacher-päss-42'})
@@ -143,3 +143,59 @@ def check_laboratory_reservations(student, psql):
     status, receipt, _ = room(start=990,end=1020,participants=eligible)
     assert status == 201 and len(receipt['reservation']['participants']) == 60, receipt
     print('PASS T-030 whole-class participant preview, duplicate and missing admission states, live revalidation and 60-person booking')
+
+    sql(f"INSERT INTO laboratory_admissions(laboratory_id,student_id) VALUES ({other},{sid})")
+    other_device=sql(f"INSERT INTO equipment(code,name,laboratory_id) VALUES('ROOM-E3','外室设备',{other}) RETURNING id").splitlines()[0]
+    sql(f"INSERT INTO equipment_openings VALUES ({other_device},'{day}',540,1440)")
+    def book_other(start,end):
+        return student.request('/api/reservations/equipment',dict(
+            equipment_id=other_device,date=day,start_minute=start,end_minute=end))
+    status,body,_=book_other(1050,1080)
+    assert status==201,body
+    device_booking=body['reservation']['id']
+    assert room(start=1020,end=1110)[0]==409
+    assert book_other(990,1020)[0]==409
+    room_slots=f'/api/resources/laboratory/{lab}?date={day}'
+    slots=student.request(room_slots)[1]['slots']
+    assert slots[34]['selectable'] and not slots[35]['selectable'] and slots[36]['selectable']
+    assert '已有的预约' in slots[35]['reason']
+
+    room_booking=receipt['reservation']['id']
+    def adjust(booking,start,end,client=student,date=day):
+        return client.request(f'/api/reservations/{booking}/reschedule',dict(
+            date=date,start_minute=start,end_minute=end))
+    def detail(booking):
+        return student.request(f'/api/reservations/{booking}')[1]['reservation']
+    before=detail(room_booking)
+    assert adjust(room_booking,1020,1110)[0]==409
+    assert adjust(room_booking,690,810)[0]==409
+    assert adjust(room_booking,1020,1050,teacher)[0]==404
+    assert adjust(room_booking,1020,1050,admin)[0]==403
+    assert adjust(room_booking,1020,1050,type(student)())[0]==401
+    assert adjust(room_booking,1021,1050)[0]==400
+    assert detail(room_booking)==before
+    assert student.request(room_slots+f'&reschedule_id={room_booking}')[1]['slots'][33]['selectable']
+    assert not teacher.request(room_slots+f'&reschedule_id={room_booking}')[1]['slots'][33]['selectable']
+    assert adjust(room_booking,1020,1050)[0]==200
+    after=detail(room_booking)
+    assert after['id']==before['id'] and after['start_minute']==1020
+    assert (after['resource'],after['purpose'],after['participants'])==(before['resource'],before['purpose'],before['participants'])
+    assert book_other(990,1020)[0]==201
+    assert adjust(device_booking,1020,1080)[0]==409 and detail(device_booking)['start_minute']==1050
+    assert adjust(device_booking,1080,1110)[0]==200
+    assert detail(device_booking)['start_minute']==1080
+    assert room(start=1050,end=1080)[0]==201
+    sql(f"INSERT INTO usage_records(reservation_id) VALUES ({device_booking})")
+    assert adjust(device_booking,1110,1140)[0]==409
+    assert detail(device_booking)['start_minute']==1080
+    assert adjust(rid,1110,1140)[0]==409
+    print('PASS T-033 requester-only availability, blocked cross-resource ranges, room/device rescheduling and original bookings retained on rejection')
+
+    def cross_lab(client_call):
+        barrier.wait(timeout=5)
+        return client_call()[0]
+    with ThreadPoolExecutor(2) as pool:
+        a=pool.submit(cross_lab,lambda:room(start=1140,end=1170))
+        b=pool.submit(cross_lab,lambda:book_other(1140,1170))
+        assert sorted([a.result(timeout=15),b.result(timeout=15)])==[201,409]
+    print('PASS T-033 concurrent requests by one owner in different laboratories have one winner')

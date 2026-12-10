@@ -288,6 +288,27 @@ void registerReservationController(const drogon::orm::DbClientPtr &database)
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
             reservationCancellation(database,request,std::move(callback),id);
         }, {drogon::Post});
+    drogon::app().registerHandler("/api/reservations/{1}/reschedule",
+        [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
+            const auto user = request->session()->get<Json::Value>("user");
+            if (user.isNull()) { error(callback, 401, "请先登录后改约。"); return; }
+            if (user["role"] != "student" && user["role"] != "teacher")
+            { error(callback, 403, "仅预约本人可以改约。"); return; }
+            const auto body = request->getJsonObject();
+            if (!numericId(id) || !body || !body->isObject() || !(*body)["date"].isString() ||
+                !validDate((*body)["date"].asString()) || !(*body)["start_minute"].isInt() ||
+                !(*body)["end_minute"].isInt())
+            { error(callback, 400, "请选择有效的预约编号、日期和新时段。"); return; }
+            database->execSqlAsync("SELECT * FROM reschedule_reservation($1,$2,$3,$4,$5,$6)",
+                [callback](const drogon::orm::Result &rows) {
+                    Json::Value result;
+                    result["message"] = rows[0]["message"].as<std::string>();
+                    respond(callback, rows[0]["http_status"].as<int>(), result);
+                }, [callback](const drogon::orm::DrogonDbException &) {
+                    error(callback, 503, "改约结果暂无法确认，请刷新本人预约。");
+                }, id, user["role"].asString(), user["id"].asString(), (*body)["date"].asString(),
+                (*body)["start_minute"].asInt(), (*body)["end_minute"].asInt());
+        }, {drogon::Post});
     drogon::app().registerHandler("/api/admin/labs/{1}/reservations/{2}/cancel",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string lab, std::string id) {
             reservationCancellation(database,request,std::move(callback),id,lab);

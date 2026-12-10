@@ -174,9 +174,26 @@ CREATE OR REPLACE TRIGGER reservation_overlap_guard
 BEFORE INSERT OR UPDATE ON reservations
 FOR EACH ROW EXECUTE FUNCTION prevent_reservation_overlap();
 
+CREATE OR REPLACE FUNCTION check_reservation_owner_slot(
+    p_role TEXT, p_user BIGINT, p_date DATE, p_start INTEGER, p_end INTEGER, p_ignore BIGINT
+) RETURNS VOID LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    -- The caller holds the target lab lock. The owner lock also serializes bookings across labs.
+    PERFORM pg_advisory_xact_lock(CASE WHEN p_role='student' THEN p_user ELSE -p_user END);
+    IF EXISTS (
+        SELECT 1 FROM reservations b
+        WHERE b.status='confirmed' AND b.booking_date=p_date AND b.id IS DISTINCT FROM p_ignore
+          AND b.start_minute<p_end AND b.end_minute>p_start
+          AND ((p_role='student' AND b.student_id=p_user) OR (p_role='teacher' AND b.local_account_id=p_user))
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23P01', MESSAGE='该时段与您已有的预约重叠，请重新选择。';
+    END IF;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION book_equipment(
     p_equipment BIGINT, p_role TEXT, p_user BIGINT,
-    p_date DATE, p_start INTEGER, p_end INTEGER
+    p_date DATE, p_start INTEGER, p_end INTEGER, p_reservation BIGINT
 ) RETURNS TABLE(http_status INTEGER, message TEXT, reservation_id BIGINT)
 LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
@@ -240,14 +257,27 @@ BEGIN
     ) THEN
         RETURN QUERY SELECT 409, '预约区间未完整落在实验室及设备开放时段内。', NULL::BIGINT; RETURN;
     END IF;
+    PERFORM check_reservation_owner_slot(p_role,p_user,p_date,p_start,p_end,p_reservation);
+    IF p_reservation IS NOT NULL THEN
+        UPDATE reservations SET booking_date=p_date,start_minute=p_start,end_minute=p_end
+        WHERE id=p_reservation;
+        RETURN QUERY SELECT 200, '预约时间已更新。', p_reservation; RETURN;
+    END IF;
     INSERT INTO reservations(equipment_id,student_id,local_account_id,booking_date,start_minute,end_minute)
     VALUES (p_equipment, CASE WHEN p_role='student' THEN p_user END,
             CASE WHEN p_role='teacher' THEN p_user END, p_date,p_start,p_end)
     RETURNING id INTO created_id;
     RETURN QUERY SELECT 201, '预约已确认。', created_id;
 EXCEPTION WHEN exclusion_violation THEN
-    RETURN QUERY SELECT 409, '预约时段已被占用，请刷新后重新选择。', NULL::BIGINT;
+    RETURN QUERY SELECT 409, SQLERRM, NULL::BIGINT;
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION book_equipment(
+    p_equipment BIGINT, p_role TEXT, p_user BIGINT, p_date DATE, p_start INTEGER, p_end INTEGER
+) RETURNS TABLE(http_status INTEGER, message TEXT, reservation_id BIGINT)
+LANGUAGE sql VOLATILE AS $$
+    SELECT * FROM book_equipment(p_equipment,p_role,p_user,p_date,p_start,p_end,NULL);
 $$;
 
 CREATE OR REPLACE FUNCTION cancel_reservation(
@@ -533,6 +563,8 @@ CREATE OR REPLACE FUNCTION resource_conditions(actor BIGINT, lab BIGINT, operati
 RETURNS JSONB LANGUAGE plpgsql VOLATILE AS $$
 DECLARE target BIGINT; category BIGINT; day DATE; person JSONB; person_id BIGINT; person_role TEXT;
     grant_permission BOOLEAN; booking RECORD; related_lab BIGINT; cancelled JSONB:='[]'; result JSONB;
+    previous_openings INT4MULTIRANGE; proposed_openings INT4MULTIRANGE;
+    removed_openings INT4MULTIRANGE; opening_preview JSONB;
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM administrator_labs m JOIN local_accounts a ON a.id=m.account_id
         WHERE m.lab_id=lab AND a.id=actor AND a.role='administrator') THEN
@@ -573,6 +605,51 @@ BEGIN
         IF day IS NULL OR jsonb_typeof(data->'windows') IS DISTINCT FROM 'array' THEN RAISE check_violation; END IF;
         IF EXISTS(SELECT 1 FROM jsonb_array_elements(data->'windows') w WHERE jsonb_typeof(w->'start_minute') IS DISTINCT FROM 'number' OR jsonb_typeof(w->'end_minute') IS DISTINCT FROM 'number') THEN RAISE check_violation; END IF;
         IF target IS NULL THEN
+            IF EXISTS (
+                SELECT 1 FROM jsonb_to_recordset(data->'windows') w(start_minute INT,end_minute INT)
+                WHERE w.start_minute<0 OR w.end_minute>1440 OR w.start_minute>=w.end_minute
+                   OR w.start_minute%30<>0 OR w.end_minute%30<>0
+            ) THEN RAISE check_violation; END IF;
+            SELECT COALESCE(range_agg(int4range(start_minute,end_minute)),'{}')
+            INTO previous_openings FROM laboratory_openings WHERE laboratory_id=lab AND opening_date=day;
+            SELECT COALESCE(range_agg(int4range(start_minute,end_minute)),'{}')
+            INTO proposed_openings FROM jsonb_to_recordset(data->'windows') w(start_minute INT,end_minute INT);
+            removed_openings:=previous_openings-proposed_openings;
+            IF removed_openings<>'{}'::INT4MULTIRANGE OR data ? 'confirmation' THEN
+                WITH device_openings AS (
+                    SELECT e.id,e.code,e.name,range_agg(int4range(o.start_minute,o.end_minute)) AS periods
+                    FROM equipment_openings o JOIN equipment e ON e.id=o.equipment_id
+                    WHERE e.laboratory_id=lab AND o.opening_date=day GROUP BY e.id
+                ), impacts AS (
+                    SELECT id,code,name,periods*removed_openings AS removed,periods-removed_openings AS remaining
+                    FROM device_openings WHERE periods && removed_openings
+                )
+                SELECT jsonb_build_object(
+                    'date',day,'previous',previous_openings::TEXT,'proposed',proposed_openings::TEXT,
+                    'removed',ARRAY(SELECT jsonb_build_object('start_minute',lower(r),'end_minute',upper(r))
+                        FROM unnest(removed_openings) r),
+                    'impacts',COALESCE(jsonb_agg(jsonb_build_object(
+                        'id',id::TEXT,'code',code,'name',name,
+                        'removed',ARRAY(SELECT jsonb_build_object('start_minute',lower(r),'end_minute',upper(r)) FROM unnest(removed) r),
+                        'remaining',ARRAY(SELECT jsonb_build_object('start_minute',lower(r),'end_minute',upper(r)) FROM unnest(remaining) r)
+                    ) ORDER BY code),'[]'::JSONB)
+                ) INTO opening_preview FROM impacts;
+                IF data->'preview'='true'::JSONB THEN
+                    RETURN jsonb_build_object('http_status',200,'confirmation',opening_preview);
+                END IF;
+                IF data->'confirmation' IS DISTINCT FROM opening_preview THEN
+                    RAISE EXCEPTION '开放安排已变化或尚未确认，请重新预览并确认移除。';
+                END IF;
+                DELETE FROM equipment_openings o
+                USING jsonb_array_elements(opening_preview->'impacts') i
+                WHERE o.equipment_id=(i->>'id')::BIGINT AND o.opening_date=day;
+                INSERT INTO equipment_openings
+                SELECT (i->>'id')::BIGINT,day,w.start_minute,w.end_minute
+                FROM jsonb_array_elements(opening_preview->'impacts') i
+                CROSS JOIN LATERAL jsonb_to_recordset(i->'remaining') w(start_minute INT,end_minute INT);
+            ELSIF data->'preview'='true'::JSONB THEN
+                RETURN jsonb_build_object('http_status',200,'confirmation',NULL);
+            END IF;
             DELETE FROM laboratory_openings WHERE laboratory_id=lab AND opening_date=day;
             INSERT INTO laboratory_openings SELECT lab,day,(w->>'start_minute')::INT,(w->>'end_minute')::INT FROM jsonb_array_elements(data->'windows') w;
         ELSE
@@ -663,7 +740,7 @@ ALTER TABLE reservations ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 
 
 CREATE OR REPLACE FUNCTION book_laboratory(
     p_lab BIGINT, p_role TEXT, p_user BIGINT, p_date DATE,
-    p_start INTEGER, p_end INTEGER, p_purpose TEXT, p_people JSONB
+    p_start INTEGER, p_end INTEGER, p_purpose TEXT, p_people JSONB, p_reservation BIGINT
 ) RETURNS TABLE(http_status INTEGER, message TEXT, reservation_id BIGINT, booking JSONB)
 LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
@@ -676,7 +753,8 @@ DECLARE
     people JSONB:='[]';
 BEGIN
     IF p_date IS NULL OR p_start IS NULL OR p_end IS NULL OR p_start<0 OR p_end>1440 OR
-       p_start>=p_end OR p_start%30<>0 OR p_end%30<>0 OR btrim(COALESCE(p_purpose,''))='' OR
+       p_start>=p_end OR p_start%30<>0 OR p_end%30<>0 OR
+       (p_reservation IS NULL AND btrim(COALESCE(p_purpose,''))='') OR
        jsonb_typeof(p_people) IS DISTINCT FROM 'array' THEN
         RETURN QUERY SELECT 400,'请填写实验用途和有效的半小时时段。',NULL::BIGINT,NULL::JSONB; RETURN;
     END IF;
@@ -693,6 +771,12 @@ BEGIN
         RETURN QUERY SELECT 403,'负责人尚未获得该实验室准入。',NULL::BIGINT,NULL::JSONB; RETURN;
     END IF;
     FOR person IN SELECT value FROM jsonb_array_elements(p_people) LOOP
+        IF p_reservation IS NOT NULL THEN
+            IF NOT has_laboratory_admission(p_lab,person) THEN
+                RETURN QUERY SELECT 403,'参与者未登记或缺少该实验室准入：'||COALESCE(person->>'account',person->>'id',''),NULL::BIGINT,NULL::JSONB; RETURN;
+            END IF;
+            CONTINUE;
+        END IF;
         IF jsonb_typeof(person->'account') IS DISTINCT FROM 'string' OR btrim(person->>'account')='' THEN
             RETURN QUERY SELECT 400,'参与者须填写有效的学生学号或教师账号。',NULL::BIGINT,NULL::JSONB; RETURN;
         END IF;
@@ -715,13 +799,64 @@ BEGIN
         SELECT 1 FROM laboratory_openings o WHERE o.laboratory_id=p_lab AND o.opening_date=p_date AND o.start_minute<=minute AND o.end_minute>=minute+30)) THEN
         RETURN QUERY SELECT 409,'预约区间未完整落在实验室开放时段内。',NULL::BIGINT,NULL::JSONB; RETURN;
     END IF;
+    PERFORM check_reservation_owner_slot(p_role,p_user,p_date,p_start,p_end,p_reservation);
+    IF p_reservation IS NOT NULL THEN
+        UPDATE reservations SET booking_date=p_date,start_minute=p_start,end_minute=p_end
+        WHERE id=p_reservation;
+        RETURN QUERY SELECT 200,'预约时间已更新。',p_reservation,
+            jsonb_build_object('purpose',p_purpose,'participants',p_people); RETURN;
+    END IF;
     INSERT INTO reservations(laboratory_id,student_id,local_account_id,booking_date,start_minute,end_minute,purpose,participants)
     VALUES(p_lab,CASE WHEN p_role='student' THEN p_user END,CASE WHEN p_role='teacher' THEN p_user END,p_date,p_start,p_end,btrim(p_purpose),people)
     RETURNING id INTO created_id;
     RETURN QUERY SELECT 201,'整室预约已确认。',created_id,jsonb_build_object('purpose',btrim(p_purpose),'participants',people);
 EXCEPTION WHEN exclusion_violation THEN
-    RETURN QUERY SELECT 409,'预约时段已被占用，请刷新后重新选择。',NULL::BIGINT,NULL::JSONB;
+    RETURN QUERY SELECT 409,SQLERRM,NULL::BIGINT,NULL::JSONB;
 END; $$;
+
+CREATE OR REPLACE FUNCTION book_laboratory(
+    p_lab BIGINT, p_role TEXT, p_user BIGINT, p_date DATE,
+    p_start INTEGER, p_end INTEGER, p_purpose TEXT, p_people JSONB
+) RETURNS TABLE(http_status INTEGER, message TEXT, reservation_id BIGINT, booking JSONB)
+LANGUAGE sql VOLATILE AS $$
+    SELECT * FROM book_laboratory(p_lab,p_role,p_user,p_date,p_start,p_end,p_purpose,p_people,NULL);
+$$;
+
+CREATE OR REPLACE FUNCTION reschedule_reservation(
+    p_reservation BIGINT, p_role TEXT, p_user BIGINT, p_date DATE, p_start INTEGER, p_end INTEGER
+) RETURNS TABLE(http_status INTEGER, message TEXT)
+LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    target_lab BIGINT;
+    original reservations%ROWTYPE;
+BEGIN
+    SELECT COALESCE(b.laboratory_id,e.laboratory_id) INTO target_lab
+    FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
+    WHERE b.id=p_reservation AND ((p_role='student' AND b.student_id=p_user) OR
+          (p_role='teacher' AND b.local_account_id=p_user));
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 404,'未找到本人的该预约记录。'; RETURN;
+    END IF;
+    PERFORM id FROM laboratories WHERE id=target_lab FOR UPDATE;
+    SELECT * INTO original FROM reservations WHERE id=p_reservation FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 404,'未找到本人的该预约记录。'; RETURN;
+    END IF;
+    IF original.status<>'confirmed' OR
+       (original.booking_date+original.start_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'<=clock_timestamp() OR
+       EXISTS (SELECT 1 FROM usage_records WHERE reservation_id=p_reservation) THEN
+        RETURN QUERY SELECT 409,'仅可改约尚未开始且未登记使用的有效预约。'; RETURN;
+    END IF;
+    IF original.equipment_id IS NOT NULL THEN
+        RETURN QUERY SELECT b.http_status,b.message FROM
+            book_equipment(original.equipment_id,p_role,p_user,p_date,p_start,p_end,p_reservation) b;
+    ELSE
+        RETURN QUERY SELECT b.http_status,b.message FROM
+            book_laboratory(original.laboratory_id,p_role,p_user,p_date,p_start,p_end,
+                original.purpose,original.participants,p_reservation) b;
+    END IF;
+END;
+$$;
 
 ALTER TABLE usage_records
     ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ,

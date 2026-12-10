@@ -10,7 +10,7 @@ def check_equipment_reservations(student, psql):
     def sql(statement):
         return subprocess.check_output(psql + ['-Atc', statement], text=True).strip()
 
-    tomorrow = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date + 1")
+    tomorrow = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date + 9")
     yesterday = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date - 1")
     student_id = student.request('/me')[1]['user']['id']
     teacher = type(student)()
@@ -57,10 +57,10 @@ def check_equipment_reservations(student, psql):
     assert book()[0] == 409
     assert book(start=630,end=660)[0] == 201
     assert book(5)[0] == 403
-    assert book(2)[0] == 201
+    assert book(2,start=660,end=690)[0] == 201
     assert book(3)[0] == 403
     sql(f"INSERT INTO equipment_qualifications(category_id,student_id) VALUES ({category},{student_id})")
-    assert book(3)[0] == 201
+    assert book(3,start=960,end=990)[0] == 201
     assert book(4)[0] == 403
     assert book(2,start=630,end=660,client=teacher)[0] == 403  # Student grants do not pass to a teacher.
     sql(f"INSERT INTO equipment_qualifications(equipment_id,local_account_id) VALUES ({devices[2]},{teacher_id})")

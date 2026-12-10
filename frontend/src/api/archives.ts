@@ -3,6 +3,7 @@ import type {
   EquipmentImportPreview,
   EquipmentImportRow,
 } from '../types/archives'
+import type { OpeningConfirmation } from '../types/conditions'
 async function request<T>(
   labId: string,
   action = '',
@@ -75,4 +76,11 @@ export function saveConditions(
   body: object,
 ): Promise<{ message: string; cancelled_reservation_ids: string[] }> {
   return request(labId, action, body, 'conditions')
+}
+
+export function previewOpenings(
+  labId: string,
+  body: object,
+): Promise<{ confirmation: OpeningConfirmation | null }> {
+  return request(labId, 'opening', { ...body, preview: true }, 'conditions')
 }

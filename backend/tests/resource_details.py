@@ -98,10 +98,13 @@ def check_resource_details(browser, psql):
     assert type(browser)().request(f'/api/resources/equipment/{devices[1]}')[0] == 401
     teacher = type(browser)()
     assert teacher.request('/local/login', {'account':'teacher-a','password':'Teacher-päss-42'})[0] == 200
-    assert detail('equipment',devices[1],client=teacher) == payload
+    teacher_slots = detail('equipment',devices[1],client=teacher)['slots']
+    assert not teacher_slots[21]['selectable'] and '已有的预约' in teacher_slots[21]['reason']
+    assert not teacher_slots[20]['selectable'] and '已有的预约' in teacher_slots[20]['reason']
+    assert teacher_slots[22] == payload['slots'][22]
     sql('ALTER TABLE laboratory_openings RENAME TO laboratory_openings_unavailable')
     try:
         assert browser.request(f'/api/resources/equipment/{devices[1]}')[0] == 503
     finally:
         sql('ALTER TABLE laboratory_openings_unavailable RENAME TO laboratory_openings')
-    print('PASS PB-04 student/teacher consistency, unauthenticated/missing resource/invalid date handling and database error')
+    print('PASS PB-04 and T-033 personal slot occupancy, unauthenticated/missing resource/invalid date handling and database error')

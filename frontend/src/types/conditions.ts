@@ -33,3 +33,21 @@ export interface ResourceConditions {
   openings: ResourceOpening[]
   permissions: ResourcePermission[]
 }
+export interface OpeningPeriod {
+  start_minute: number
+  end_minute: number
+}
+
+export interface OpeningConfirmation {
+  date: string
+  previous: string
+  proposed: string
+  removed: OpeningPeriod[]
+  impacts: {
+    id: string
+    code: string
+    name: string
+    removed: OpeningPeriod[]
+    remaining: OpeningPeriod[]
+  }[]
+}

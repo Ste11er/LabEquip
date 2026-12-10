@@ -11,7 +11,7 @@ def check_cancellations(student, psql):
     def sql(statement):
         return subprocess.check_output(psql + ['-qAtc', statement], text=True).strip()
 
-    day = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+1")
+    day = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date+10")
     past = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date-1")
     student_id = student.request('/me')[1]['user']['id']
     teacher = type(student)()
@@ -64,7 +64,9 @@ def check_cancellations(student, psql):
     for device in devices:
         states = student.request(f'/api/resources/equipment/{device}?date={day}')[1]['slots']
         assert all(states[i]['status']=='free' for i in (18,19))
-        assert student.request('/api/reservations/equipment',dict(equipment_id=device,date=day,start_minute=540,end_minute=600))[0]==201
+        status, payload, _ = student.request('/api/reservations/equipment',dict(equipment_id=device,date=day,start_minute=540,end_minute=600))
+        assert status == 201, payload
+        assert cancel(payload['reservation']['id'])[0] == 200
     teacher_booking = create(600,630,owner_column='local_account_id',owner=teacher_id)
     assert cancel(teacher_booking)[0] == 404
     assert cancel(teacher_booking,teacher)[0]==200

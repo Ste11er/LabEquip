@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import UsageRegistration from './UsageRegistration.vue'
+import ResourceDetailView from './ResourceDetailView.vue'
 import {
   cancelReservation,
   myReservation,
@@ -18,6 +19,8 @@ const detailLoading = ref(false)
 const errorMessage = ref('')
 const detailError = ref('')
 const selected = ref<MyReservation | null>(null)
+const rescheduling = ref(false)
+const rescheduleNotice = ref('')
 const cancelDialog = ref<HTMLDialogElement | null>(null)
 const pendingCancel = ref<MyReservation | null>(null)
 const cancelReason = ref('')
@@ -77,6 +80,17 @@ async function refreshAfterUsage() {
   }
 }
 
+function beginReschedule() {
+  rescheduleNotice.value = ''
+  rescheduling.value = true
+}
+
+async function finishReschedule(message: string) {
+  rescheduling.value = false
+  rescheduleNotice.value = message
+  await refreshAfterUsage()
+}
+
 function beginCancel(item: MyReservation) {
   pendingCancel.value = item
   cancelReason.value = ''
@@ -113,7 +127,19 @@ onMounted(refresh)
 </script>
 
 <template>
-  <section class="my-reservations" aria-labelledby="my-reservations-heading">
+  <ResourceDetailView
+    v-if="selected && rescheduling"
+    :resource="selected.resource"
+    :rescheduling="selected"
+    :can-book-equipment="true"
+    @close="rescheduling = false"
+    @rescheduled="finishReschedule"
+  />
+  <section
+    v-else
+    class="my-reservations"
+    aria-labelledby="my-reservations-heading"
+  >
     <header>
       <h2 id="my-reservations-heading">我的预约与处理结果</h2>
       <button
@@ -252,6 +278,9 @@ onMounted(refresh)
         </div>
       </template>
     </template>
+    <p v-if="rescheduleNotice" class="success" role="status">
+      {{ rescheduleNotice }}
+    </p>
     <p v-if="detailLoading" role="status">正在读取预约详情…</p>
     <p v-if="detailError" class="error" role="alert">{{ detailError }}</p>
     <section
@@ -290,6 +319,13 @@ onMounted(refresh)
         </p>
       </template>
       <p>状态：{{ selected.status === 'cancelled' ? '已取消' : '已确认' }}</p>
+      <button
+        v-if="selected.can_cancel"
+        :disabled="cancelling || registering"
+        @click="beginReschedule"
+      >
+        调整预约时间
+      </button>
       <button
         v-if="selected.can_cancel"
         class="cancel-link"

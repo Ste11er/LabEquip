@@ -21,7 +21,7 @@ def check_resource_repairs(student, psql):
     lab = sql("INSERT INTO laboratories(code,name) VALUES('REPAIR-LAB','维修测试室') RETURNING id")
     device = sql(f"INSERT INTO equipment(code,name,laboratory_id) VALUES('REPAIR-E1','维修测试设备',{lab}) RETURNING id")
     other = sql(f"INSERT INTO equipment(code,name,laboratory_id) VALUES('REPAIR-E2','另一台维修测试设备',{lab}) RETURNING id")
-    tomorrow = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date + 1")
+    tomorrow = sql("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date + 13")
     sql(f"""
         INSERT INTO administrator_labs VALUES({aid},{lab}),({reviewer_id},{lab});
         INSERT INTO laboratory_admissions(laboratory_id,student_id) VALUES({lab},{sid});

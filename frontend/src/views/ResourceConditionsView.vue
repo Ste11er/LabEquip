@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { loadConditions, saveConditions } from '../api/archives'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import {
+  loadConditions,
+  previewOpenings,
+  saveConditions,
+} from '../api/archives'
 import type {
+  OpeningConfirmation,
+  OpeningPeriod,
   ResourceConditions,
   ResourcePermission,
 } from '../types/conditions'
@@ -19,6 +25,12 @@ const date = ref(
   ),
 )
 const windows = ref<{ start: string; end: string }[]>([])
+const openingDialog = ref<HTMLDialogElement | null>(null)
+const pendingOpening = ref<{
+  date: string
+  windows: OpeningPeriod[]
+  confirmation: OpeningConfirmation
+} | null>(null)
 const personKey = ref('')
 const permissionType = ref<'admission' | 'equipment' | 'category'>('admission')
 const targetId = ref('')
@@ -63,6 +75,11 @@ function clock(minute: number) {
 function minute(clock: string) {
   const [h, m] = clock.split(':').map(Number)
   return h * 60 + m
+}
+function periodText(periods: OpeningPeriod[]) {
+  return periods
+    .map((p) => `${clock(p.start_minute)}—${clock(p.end_minute)}`)
+    .join('、')
 }
 function syncWindows() {
   windows.value = (data.value?.openings || [])
@@ -113,7 +130,8 @@ async function save(
   }
   if (saved) await refresh()
 }
-function saveOpenings() {
+async function saveOpenings() {
+  if (busy.value) return
   if (
     windows.value.some(
       (w) =>
@@ -127,14 +145,43 @@ function saveOpenings() {
     errorMessage.value = '请填写有效的半小时时段，结束晚于开始。'
     return
   }
-  void save('opening', {
+  const payload = {
     equipment_id: resourceId.value,
     date: date.value,
     windows: windows.value.map((w) => ({
       start_minute: minute(w.start),
       end_minute: minute(w.end),
     })),
-  })
+  }
+  if (resourceId.value) {
+    await save('opening', payload)
+    return
+  }
+  errorMessage.value = ''
+  notice.value = ''
+  busy.value = true
+  try {
+    const { confirmation } = await previewOpenings(props.labId, payload)
+    if (confirmation) {
+      pendingOpening.value = { ...payload, confirmation }
+      await nextTick()
+      openingDialog.value?.showModal()
+      return
+    }
+  } catch (error) {
+    errorMessage.value =
+      error instanceof Error ? error.message : '读取开放安排影响失败。'
+    return
+  } finally {
+    busy.value = false
+  }
+  await save('opening', payload)
+}
+function confirmOpening() {
+  if (!pendingOpening.value) return
+  const payload = pendingOpening.value
+  openingDialog.value?.close()
+  void save('opening', payload)
 }
 function authorize(grant: boolean) {
   const [role, id] = personKey.value.split(':')
@@ -175,6 +222,39 @@ onMounted(refresh)
 </script>
 <template>
   <section aria-label="开放安排与使用权限">
+    <dialog
+      ref="openingDialog"
+      class="cancel-dialog"
+      aria-labelledby="opening-confirmation-title"
+      @close="pendingOpening = null"
+    >
+      <template v-if="pendingOpening">
+        <h3 id="opening-confirmation-title">确认移除实验室开放时段</h3>
+        <p>
+          {{ pendingOpening.date }}（北京时间） ·
+          {{ periodText(pendingOpening.confirmation.removed) }}
+        </p>
+        <ul v-if="pendingOpening.confirmation.impacts.length">
+          <li
+            v-for="device in pendingOpening.confirmation.impacts"
+            :key="device.id"
+          >
+            <strong>{{ device.name }} · {{ device.code }}</strong>
+            <div>移除 {{ periodText(device.removed) }}</div>
+            <div>
+              当日保留 {{ periodText(device.remaining) || '无开放时段' }}
+            </div>
+          </li>
+        </ul>
+        <p v-else>当天没有设备开放时段受影响。</p>
+        <form method="dialog">
+          <button type="submit" autofocus>返回编辑</button>
+          <button type="button" class="primary" @click="confirmOpening">
+            确认联动移除
+          </button>
+        </form>
+      </template>
+    </dialog>
     <button :disabled="busy" @click="refresh">刷新使用条件</button>
     <p v-if="busy" role="status">正在处理使用条件…</p>
     <p v-if="notice" class="success" role="status">{{ notice }}</p>
