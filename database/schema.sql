@@ -1570,18 +1570,29 @@ CREATE OR REPLACE FUNCTION notify_overtime_usage() RETURNS VOID LANGUAGE sql VOL
       AND (b.booking_date+b.end_minute*interval '1 minute') AT TIME ZONE 'Asia/Shanghai'<=statement_timestamp();
 $$;
 
-CREATE OR REPLACE FUNCTION equipment_check_overview(p_actor BIGINT,p_lab BIGINT)
+DROP FUNCTION IF EXISTS equipment_check_overview(BIGINT,BIGINT);
+
+CREATE OR REPLACE FUNCTION equipment_check_overview(
+    p_actor BIGINT,p_lab BIGINT,p_equipment BIGINT,p_from DATE,p_to DATE
+)
 RETURNS JSONB LANGUAGE plpgsql STABLE AS $$
 DECLARE result JSONB;
 BEGIN
     IF NOT can_manage_lab(p_actor,p_lab) THEN
         RETURN jsonb_build_object('http_status',403,'message','无该实验室管理权限。');
     END IF;
+    IF p_equipment IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM equipment WHERE id=p_equipment AND laboratory_id=p_lab
+    ) THEN
+        RETURN jsonb_build_object('http_status',404,'message','未找到本实验室设备。');
+    END IF;
     WITH relevant AS (
         SELECT b.id,b.equipment_id,b.booking_date,b.student_id,b.local_account_id,
             u.started_at,u.ended_at,u.status,u.handover,u.operators,u.submitted_at
         FROM reservations b JOIN usage_records u ON u.reservation_id=b.id
-        WHERE b.laboratory_id=p_lab OR b.equipment_id IN(SELECT id FROM equipment WHERE laboratory_id=p_lab)
+        WHERE (b.laboratory_id=p_lab OR b.equipment_id IN(SELECT id FROM equipment WHERE laboratory_id=p_lab))
+          AND (p_from IS NULL OR b.booking_date>=p_from)
+          AND (p_to IS NULL OR b.booking_date<=p_to)
     )
     SELECT COALESCE(jsonb_agg(jsonb_build_object('id',e.id::TEXT,'code',e.code,'name',e.name,
         'status',e.status,'laboratory_status',l.status,'checks',COALESCE((
@@ -1598,7 +1609,8 @@ BEGIN
         WHERE r.equipment_id=e.id OR (r.equipment_id IS NULL AND
             r.operators @> jsonb_build_array(jsonb_build_object('equipment_id',e.id::TEXT)))
         ),'[]'::JSONB)) ORDER BY e.code),'[]'::JSONB) INTO result
-    FROM equipment e JOIN laboratories l ON l.id=e.laboratory_id WHERE l.id=p_lab;
+    FROM equipment e JOIN laboratories l ON l.id=e.laboratory_id
+    WHERE l.id=p_lab AND (p_equipment IS NULL OR e.id=p_equipment);
     RETURN jsonb_build_object('http_status',200,'equipment',result);
 END; $$;
 

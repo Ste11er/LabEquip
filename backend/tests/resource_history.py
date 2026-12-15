@@ -90,6 +90,9 @@ def check_resource_history(student, psql):
     assert room['resource']['type'] == 'laboratory' and room['details']['status'] == 'cancelled'
     assert started['actor']['id'] == sid and started['details']['recorded_at'] == '2026-10-27 00:10:00'
     assert archive['occurred_at'] == scheduled['occurred_at'] == '2026-10-27 00:00:00'
+    both_days = history(f'{url}?from=2026-10-27&to=2026-10-28&equipment_id={device}')['events']
+    assert both_days[0]['occurred_at'] == '2026-10-28 00:00:00' and both_days[1:] == events
+    print('PASS T-041 inclusive history range filters Shanghai event dates with equipment scope')
 
     repairs = history(f'/api/admin/labs/{repair_lab}/history?equipment_id={foreign_device}')['events']
     cancellation = next(e for e in repairs if e['action'] == 'cancelled')

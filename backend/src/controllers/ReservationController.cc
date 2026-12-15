@@ -48,10 +48,12 @@ void managedReservations(const drogon::orm::DbClientPtr &database,
     if (user["role"] != "administrator")
     { error(callback, 403, "仅管理员可以查询实验室预约安排。"); return; }
     const auto date = request->getParameter("date");
+    const auto from = request->getParameter("from");
+    const auto to = request->getParameter("to");
     const auto equipment = request->getParameter("equipment_id");
     const auto status = request->getParameter("status");
     if (!numericId(labId) || (!equipment.empty() && !numericId(equipment)) ||
-        (!date.empty() && !validDate(date)) ||
+        (!date.empty() && !validDate(date)) || !validDateRange(from, to) ||
         (!status.empty() && status != "confirmed" && status != "cancelled"))
     { error(callback, 400, "实验室、设备、日期或状态筛选无效。"); return; }
     database->execSqlAsync(R"SQL(
@@ -84,10 +86,12 @@ void managedReservations(const drogon::orm::DbClientPtr &database,
             LEFT JOIN usage_records u ON u.reservation_id=b.id
             CROSS JOIN LATERAL (SELECT (b.booking_date+b.start_minute*interval '1 minute')
                 AT TIME ZONE 'Asia/Shanghai' > statement_timestamp() AS future) timing
-            WHERE management_scope.allowed AND l.id=$2 AND ($3='' OR b.booking_date::TEXT=$3)
+            WHERE management_scope.allowed AND l.id=$2 AND ($3='' OR b.booking_date=NULLIF($3,'')::DATE)
                 AND ($4='' OR (EXISTS(SELECT 1 FROM equipment target WHERE target.id::TEXT=$4 AND target.laboratory_id=$2)
                     AND (b.equipment_id::TEXT=$4 OR b.laboratory_id=$2)))
                 AND ($5='' OR b.status=$5)
+                AND ($6='' OR b.booking_date>=NULLIF($6,'')::DATE)
+                AND ($7='' OR b.booking_date<=NULLIF($7,'')::DATE)
         ),'[]'::JSONB)::TEXT AS reservations FROM management_scope
     )SQL",
         [callback](const drogon::orm::Result &rows) {
@@ -100,7 +104,7 @@ void managedReservations(const drogon::orm::DbClientPtr &database,
             respond(callback,200,body);
         }, [callback](const drogon::orm::DrogonDbException &) {
             error(callback,503,"实验室预约安排暂不可用，请稍后重试。");
-        },user["id"].asString(),labId,date,equipment,status);
+        },user["id"].asString(),labId,date,equipment,status,from,to);
 }
 
 void myReservations(const drogon::orm::DbClientPtr &database,

@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { loadEquipmentChecks } from '../api/handover'
+import type { ResourceDateFilters } from '../types/resources'
 import type { EquipmentCheckOverview } from '../types/usage'
 
-const props = defineProps<{ labId: string }>()
+const props = defineProps<{
+  labId: string
+  equipmentOptions: { id: string; code: string; name: string }[]
+}>()
 const emit = defineEmits<{ review: [reservationId: string] }>()
+const emptyFilters: ResourceDateFilters = { from: '', to: '', equipmentId: '' }
+const filters = reactive({ ...emptyFilters })
 const equipment = ref<EquipmentCheckOverview[]>([])
 const pendingOnly = ref(false)
 const loading = ref(true)
@@ -37,10 +43,16 @@ const visible = computed(() =>
 )
 
 async function refresh() {
+  if (filters.from && filters.to && filters.from > filters.to) {
+    error.value = '起始日期须早于或等于截止日期。'
+    return
+  }
   loading.value = true
   error.value = ''
   try {
-    equipment.value = (await loadEquipmentChecks(props.labId)).equipment
+    equipment.value = (
+      await loadEquipmentChecks(props.labId, filters)
+    ).equipment
   } catch (cause) {
     error.value =
       cause instanceof Error ? cause.message : '设备检查总览读取失败。'
@@ -48,18 +60,38 @@ async function refresh() {
     loading.value = false
   }
 }
+function reset() {
+  Object.assign(filters, emptyFilters)
+  void refresh()
+}
 onMounted(refresh)
 </script>
 
 <template>
   <section class="handover-section" aria-labelledby="equipment-checks-title">
-    <header class="handover-header">
-      <div>
-        <h3 id="equipment-checks-title">设备状态与结束检查</h3>
-        <p>检查记录按实际开始时间倒序显示 · 北京时间</p>
-      </div>
-      <button :disabled="loading" @click="refresh">刷新设备状态</button>
-    </header>
+    <h3 id="equipment-checks-title">设备状态与结束检查</h3>
+    <form class="schedule-filters" @submit.prevent="refresh">
+      <fieldset :disabled="loading">
+        <label>起始日期<input v-model="filters.from" type="date" /></label>
+        <label>截止日期<input v-model="filters.to" type="date" /></label>
+        <label>
+          设备
+          <select v-model="filters.equipmentId">
+            <option value="">全部设备</option>
+            <option
+              v-for="item in equipmentOptions"
+              :key="item.id"
+              :value="item.id"
+            >
+              {{ item.name }} · {{ item.code }}
+            </option>
+          </select>
+        </label>
+        <button class="primary" type="submit">查询检查</button>
+        <button type="button" @click="reset">重置筛选</button>
+      </fieldset>
+    </form>
+    <p>按北京时间的预约日期筛选，包含起止日期。</p>
     <p v-if="loading" role="status">正在读取设备状态…</p>
     <p v-else-if="error" class="error" role="alert">{{ error }}</p>
     <template v-else>
@@ -76,7 +108,7 @@ onMounted(refresh)
             · 实验室已关闭</span
           >
         </p>
-        <p v-if="!item.checks.length">暂无相关使用记录。</p>
+        <p v-if="!item.checks.length">暂无符合条件的使用记录。</p>
         <ul v-else>
           <li v-for="check in item.checks" :key="check.reservation_id">
             <p>

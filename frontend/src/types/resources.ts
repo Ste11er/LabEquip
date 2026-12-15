@@ -140,8 +140,11 @@ export interface ManagedReservation extends MyReservation {
     name: string
   }
 }
-export interface ManagedReservationFilters {
-  date: string
+export interface ResourceDateFilters {
+  from: string
+  to: string
   equipmentId: string
+}
+export interface ManagedReservationFilters extends ResourceDateFilters {
   status: '' | 'confirmed' | 'cancelled'
 }

@@ -192,7 +192,8 @@ export function managedReservations(
   filters: ManagedReservationFilters,
 ): Promise<{ timezone: 'Asia/Shanghai'; reservations: ManagedReservation[] }> {
   const query = new URLSearchParams()
-  if (filters.date) query.set('date', filters.date)
+  if (filters.from) query.set('from', filters.from)
+  if (filters.to) query.set('to', filters.to)
   if (filters.equipmentId) query.set('equipment_id', filters.equipmentId)
   if (filters.status) query.set('status', filters.status)
   return request(

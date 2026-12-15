@@ -10,11 +10,13 @@ const props = defineProps<{
   equipment: { id: string; code: string; name: string }[]
 }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
-const filters = reactive<ManagedReservationFilters>({
-  date: '',
+const emptyFilters: ManagedReservationFilters = {
+  from: '',
+  to: '',
   equipmentId: '',
   status: '',
-})
+}
+const filters = reactive({ ...emptyFilters })
 const records = ref<ManagedReservation[] | null>(null)
 const selected = ref<ManagedReservation | null>(null)
 const loading = ref(false)
@@ -38,6 +40,11 @@ watch(selected, () => {
 })
 async function load() {
   if (loading.value) return
+  if (filters.from && filters.to && filters.from > filters.to) {
+    errorMessage.value = '起始日期须早于或等于截止日期。'
+    selected.value = null
+    return
+  }
   loading.value = true
   errorMessage.value = ''
   records.value = null
@@ -54,9 +61,7 @@ async function load() {
   }
 }
 function reset() {
-  filters.date = ''
-  filters.equipmentId = ''
-  filters.status = ''
+  Object.assign(filters, emptyFilters)
   void load()
 }
 async function revoke() {
@@ -94,7 +99,8 @@ onMounted(load)
     </header>
     <form class="schedule-filters" @submit.prevent="load">
       <fieldset :disabled="loading || cancelling">
-        <label>预约日期<input v-model="filters.date" type="date" /></label>
+        <label>起始日期<input v-model="filters.from" type="date" /></label>
+        <label>截止日期<input v-model="filters.to" type="date" /></label>
         <label
           >设备（含相关整室预约）<select v-model="filters.equipmentId">
             <option value="">全部资源</option>
@@ -115,7 +121,7 @@ onMounted(load)
       </fieldset>
     </form>
     <p>
-      日期留空时显示所有日期。设备筛选同时包含相关整室预约；所有时间均为北京时间。
+      按北京时间的预约日期筛选，包含起止日期。按设备筛选时也显示相关整室预约。
     </p>
     <p v-if="cancellationMessage" role="status" class="success">
       {{ cancellationMessage }}

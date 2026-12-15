@@ -388,6 +388,7 @@ onMounted(() => {
         v-else-if="tab === 'equipment-checks'"
         :key="labId"
         :lab-id="labId"
+        :equipment-options="data.equipment"
         @review="openEquipmentReview"
       />
       <FaultsView

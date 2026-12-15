@@ -17,4 +17,10 @@ inline bool validDate(const std::string &date)
     return year >= 1 && std::chrono::year_month_day{
         std::chrono::year{year}, std::chrono::month{month}, std::chrono::day{day}}.ok();
 }
+
+inline bool validDateRange(const std::string &from, const std::string &to)
+{
+    return (from.empty() || validDate(from)) && (to.empty() || validDate(to)) &&
+           (from.empty() || to.empty() || from <= to);
+}
 }

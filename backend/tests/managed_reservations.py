@@ -59,6 +59,14 @@ def check_managed_reservations(student, psql):
     assert listing(date='2032-02-29')==[]
     assert listing(role='administrator',lab_id=other,student_id='999')==listing()
     print('PASS PB-06 managed room/device schedules, owner identity, status/reasons, Shanghai timestamps, combined filters and room inclusion for device schedules')
+    assert {r['id'] for r in listing(**{'from':day,'to':next_day},equipment_id=devices[1],status='confirmed')}=={own,room,later}
+    assert {r['id'] for r in listing(**{'from':next_day})}=={later}
+    assert {r['id'] for r in listing(to=day)}==set(records)-{later}
+    assert listing(**{'from':day,'to':day},equipment_id=devices[3])==[]
+    for filters in [{'from':'2030-02-29'},{'to':'today'},{'from':next_day,'to':day}]:
+        assert admin.request(path+'?'+urlencode(filters))[0]==400
+    assert other_admin.request(path+'?'+urlencode({'from':day,'to':next_day}))[0]==403
+    print('PASS T-041 inclusive reservation date ranges, open bounds, device/status combinations, validation and scope')
     for client,expected in [(type(student)(),401),(student,403),(teacher,403),(other_admin,403),(empty_admin,403)]:
         assert client.request(path)[0]==expected
     assert admin.request(f'/api/admin/labs/{other}/reservations')[0]==403

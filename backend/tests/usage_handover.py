@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 import urllib.error
+from urllib.parse import urlencode
 
 
 def check_usage_handover(student, psql):
@@ -280,3 +281,19 @@ def check_usage_handover(student, psql):
     assert status == 200 and saved['usage']['handover'] is None and saved['usage']['status'] == 'pending_acceptance',saved
     assert alerts(student)[0]['usage_ended']
     print('PASS T-039 scoped equipment states, room operators, unfinished and acceptance progress; T-037 solo end checks')
+
+    first_day, last_day = sql(f"SELECT ({today}-1)::text || '|' || {today}::text").split('|')
+    def filtered_checks(**filters):
+        status, result, _ = admin.request(checks_path+'?'+urlencode(filters))
+        assert status==200,result
+        return {e['id']:[c['reservation_id'] for c in e['checks']] for e in result['equipment']}
+
+    # The room's actual use started one day earlier than its booked date.
+    assert filtered_checks(**{'from':first_day,'to':last_day}) == {idle_device:[room],flow_device:[before]}
+    assert filtered_checks(**{'from':first_day,'to':first_day},equipment_id=idle_device) == {idle_device:[room]}
+    assert filtered_checks(**{'from':last_day},equipment_id=idle_device) == {idle_device:[]}
+    assert filtered_checks(to=first_day) == {idle_device:[room],flow_device:[]}
+    assert admin.request(checks_path+'?equipment_id='+device)[0]==404
+    for query in ['from=2030-02-29','to=today','from=2030-01-02&to=2030-01-01','equipment_id=-1']:
+        assert admin.request(checks_path+'?'+query)[0]==400
+    print('PASS T-041 equipment check date ranges use booking dates, include both endpoints, and combine with room-operator equipment scope')

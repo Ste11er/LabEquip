@@ -1,3 +1,4 @@
+import type { ResourceDateFilters } from '../types/resources'
 import type {
   HandoverInput,
   HandoverOverview,
@@ -113,9 +114,18 @@ export function confirmIncomingHandover(id: string, sourceId: string) {
     { source_reservation_id: sourceId },
   )
 }
-export function loadEquipmentChecks(labId: string) {
+export function loadEquipmentChecks(
+  labId: string,
+  filters: ResourceDateFilters,
+) {
+  const query = new URLSearchParams()
+  if (filters.from) query.set('from', filters.from)
+  if (filters.to) query.set('to', filters.to)
+  if (filters.equipmentId) query.set('equipment_id', filters.equipmentId)
   return handoverRequest<{ equipment: EquipmentCheckOverview[] }>(
-    `/admin/labs/${encodeURIComponent(labId)}/equipment-checks`,
+    `/admin/labs/${encodeURIComponent(labId)}/equipment-checks${query.size ? `?${query}` : ''}`,
+    undefined,
+    '设备检查总览',
   )
 }
 export async function uploadUsagePhoto(

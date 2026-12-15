@@ -92,7 +92,7 @@ onMounted(() => load())
       </fieldset>
     </form>
     <p class="history-meta">
-      按北京时间筛选，包含起止日期。按设备查询时也显示实验室级记录。
+      按北京时间的事件日期筛选，包含起止日期。按设备查询时也显示实验室级记录。
     </p>
     <p v-if="errorMessage" role="alert" class="error">{{ errorMessage }}</p>
     <p v-if="loading" role="status">正在读取运行历史…</p>

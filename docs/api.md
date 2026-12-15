@@ -306,7 +306,7 @@
 
 ### 设备状态与结束检查总览（T-039）
 
-`GET /api/admin/labs/{id}/equipment-checks` 返回实验室内每台设备的 `status`、`laboratory_status` 与 `checks`，检查按实际开始时间倒序排列。整室预约按已登记的实际操作设备列入。每项返回预约编号、负责人、预约日期、实际时间和 `progress`（`in_use`、`unsubmitted`、`waiting_for_handover`、`submitted` 或 `accepted`）。管理权限逐次校验，无权访问返回 403。
+`GET /api/admin/labs/{id}/equipment-checks` 返回实验室内每台设备的 `status`、`laboratory_status` 与 `checks`，检查按实际开始时间倒序排列。可组合指定 `equipment_id`、`from` 和 `to`。日期使用 `YYYY-MM-DD`，按北京时间的预约日期筛选，包含起止两天，可只指定一端。整室预约按已登记的实际操作设备列入。每项返回预约编号、负责人、预约日期、实际时间和 `progress`（`in_use`、`unsubmitted`、`waiting_for_handover`、`submitted` 或 `accepted`）。无权访问返回 403，日期或设备 ID 格式无效返回 400，设备不存在或不属于当前实验室返回 404。
 
 ## 验收与整改（PB-09，T-019）
 
@@ -665,11 +665,12 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 
 | 参数 | 含义 |
 | --- | --- |
-| `date` | 可选的有效 YYYY-MM-DD 日期，空值或省略表示全部日期 |
+| `from`、`to` | 可选的 YYYY-MM-DD 日期，按北京时间的预约日期筛选，包含起止两天，可只指定一端 |
+| `date` | 原有单日筛选参数，可与其他条件取交集 |
 | `equipment_id` | 可选、不超过 18 位的数字字符串，筛选该设备及相关整室预约 |
 | `status` | 可选，`confirmed` 或 `cancelled`，空值或省略表示全部状态 |
 
-例如：`GET /api/admin/labs/1/reservations?date=2030-06-01&equipment_id=5&status=confirmed`。条件同时生效。设备须属于目标实验室；不存在或属于其他实验室的设备筛选返回空列表，包含整室预约的规则不会扩大实验室访问范围。
+例如 `GET /api/admin/labs/1/reservations?from=2030-06-01&to=2030-06-03&equipment_id=5&status=confirmed`。条件同时生效。设备须属于目标实验室；不存在或属于其他实验室的设备筛选返回空列表，包含整室预约的规则不会扩大实验室访问范围。
 
 成功返回 `200 {"timezone":"Asia/Shanghai","reservations":[预约对象]}`，无匹配记录为同结构空数组。按日期、开始分钟及编号倒序排列。预约对象与本人查询相同，另有 `owner`：
 

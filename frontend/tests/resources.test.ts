@@ -270,14 +270,20 @@ test('managed reservation query combines filters and keeps empty filters out of 
     return Response.json({ timezone: 'Asia/Shanghai', reservations: [] })
   }
   await managedReservations('7', {
-    date: '2030-06-01',
+    from: '2030-06-01',
+    to: '2030-06-03',
     equipmentId: '5',
     status: 'cancelled',
   })
-  await managedReservations('7', { date: '', equipmentId: '', status: '' })
+  await managedReservations('7', {
+    from: '',
+    to: '',
+    equipmentId: '',
+    status: '',
+  })
   assert.equal(
     calls[0][0],
-    '/api/admin/labs/7/reservations?date=2030-06-01&equipment_id=5&status=cancelled',
+    '/api/admin/labs/7/reservations?from=2030-06-01&to=2030-06-03&equipment_id=5&status=cancelled',
   )
   assert.equal(calls[1][0], '/api/admin/labs/7/reservations')
   for (const [, init] of calls) {
@@ -292,7 +298,12 @@ test('management permission and database failures never become an empty schedule
     globalThis.fetch = async () =>
       Response.json({ message: `查询错误 ${status}` }, { status })
     await assert.rejects(
-      managedReservations('7', { date: '', equipmentId: '', status: '' }),
+      managedReservations('7', {
+        from: '',
+        to: '',
+        equipmentId: '',
+        status: '',
+      }),
       new RegExp(`查询错误 ${status}`),
     )
   }

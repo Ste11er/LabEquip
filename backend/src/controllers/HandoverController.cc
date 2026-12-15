@@ -1,4 +1,5 @@
 #include "HandoverController.h"
+#include "lib/Date.h"
 
 #include <drogon/drogon.h>
 #include <algorithm>
@@ -72,8 +73,19 @@ void handoverRequest(const drogon::orm::DbClientPtr &database,
     Json::StreamWriterBuilder writer;
     writer["indentation"] = "";
     if (operation == "equipment-checks")
-        database->execSqlAsync("SELECT equipment_check_overview($1,$2)::text AS result",
-            success, failure, user["id"].asString(), id);
+    {
+        const auto equipment = request->getParameter("equipment_id");
+        const auto from = request->getParameter("from");
+        const auto to = request->getParameter("to");
+        if (!validDateRange(from, to))
+        { fail(callback, 400, "请输入有效的 YYYY-MM-DD 日期，起始日期须早于或等于截止日期。"); return; }
+        if (!equipment.empty() && (equipment.size() > 18 || equipment.front() == '0' ||
+            !std::all_of(equipment.begin(), equipment.end(), [](unsigned char c) { return std::isdigit(c); })))
+        { fail(callback, 400, "设备编号无效。"); return; }
+        database->execSqlAsync(
+            "SELECT equipment_check_overview($1,$2,NULLIF($3,'')::bigint,NULLIF($4,'')::date,NULLIF($5,'')::date)::text AS result",
+            success, failure, user["id"].asString(), id, equipment, from, to);
+    }
     else if (operation == "incoming")
     {
         std::string source;

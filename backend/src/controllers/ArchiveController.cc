@@ -46,8 +46,7 @@ void archiveRequest(const drogon::orm::DbClientPtr &database,
         const auto to = request->getParameter("to");
         const auto equipment = request->getParameter("equipment_id");
         const auto offset = request->getParameter("offset");
-        if ((!from.empty() && !validDate(from)) || (!to.empty() && !validDate(to)) ||
-            (!from.empty() && !to.empty() && from > to))
+        if (!validDateRange(from, to))
         { fail(400, "请输入有效的 YYYY-MM-DD 日期，开始日期须早于或等于结束日期。"); return; }
         if (!equipment.empty() && (equipment.size() > 18 || !digits(equipment) || equipment.front() == '0'))
         { fail(400, "设备编号无效。"); return; }
