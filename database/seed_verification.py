@@ -97,7 +97,8 @@ BEGIN
     SELECT l,a FROM unnest(ARRAY[lab_a,lab_b]) l CROSS JOIN unnest(ARRAY[teacher,assistant]) a;
     INSERT INTO laboratory_admissions(laboratory_id,local_account_id) VALUES(lab_a,promoted);
     INSERT INTO laboratory_admissions(laboratory_id,local_account_id) VALUES(lab_c,teacher);
-    INSERT INTO equipment_qualifications(category_id,local_account_id) VALUES(category,teacher);
+    INSERT INTO equipment_qualifications(category_id,local_account_id,laboratory_id)
+    SELECT DISTINCT category,teacher,laboratory_id FROM equipment WHERE category_id=category;
     INSERT INTO laboratory_openings(laboratory_id,opening_date,start_minute,end_minute)
     SELECT l,today+d,0,1440 FROM unnest(ARRAY[lab_a,lab_b,lab_c]) l CROSS JOIN generate_series(-7,30) d;
     INSERT INTO equipment_openings(equipment_id,opening_date,start_minute,end_minute)
@@ -155,7 +156,15 @@ BEGIN
             'checks',jsonb_build_array(jsonb_build_object('id','power','value',i<>1,'attachment_ids','[]'::jsonb),
                 jsonb_build_object('id','bench','value','台面已清理；附演示占位图。','attachment_ids',jsonb_build_array(photo_id)),
                 jsonb_build_object('id','keys','value','已归还','attachment_ids','[]'::jsonb)));
+        response := next_usage_reservation(booking);
+        IF response IS NOT NULL THEN
+            payload := payload||jsonb_build_object('next_reservation_id',response->'reservation_id','next_starts_at',response->'starts_at');
+        END IF;
         PERFORM pg_temp.expect_response(usage_handover(booking,'teacher',owner_id,'submit',payload),200);
+        IF response IS NOT NULL THEN
+            PERFORM pg_temp.expect_response(receive_usage_handover((response->>'reservation_id')::BIGINT,
+                response->'recipient'->>'role',(response->'recipient'->>'id')::BIGINT,booking),200);
+        END IF;
         IF i IN(2,3,4,6) THEN
             payload := jsonb_build_array(jsonb_build_object('description','补齐设备标签并核对编号。',
                 'assignee',jsonb_build_object('role','teacher','id',teacher::TEXT)));

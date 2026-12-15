@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { usagePhotoUrl } from '../api/handover'
 import type { UsageRecord, UsageAttachment } from '../types/usage'
-import { usageStatusLabels } from './usageHandover'
+import { usageStatusLabel } from './usageHandover'
 const props = defineProps<{
   usage: UsageRecord
   attachments: UsageAttachment[]
@@ -17,7 +17,7 @@ const savedPhotos = computed(() =>
 <template>
   <article class="handover-receipt" aria-label="已保存的结束检查">
     <p class="handover-status">
-      <strong>{{ usageStatusLabels[usage.status] }}</strong>
+      <strong>{{ usageStatusLabel(usage) }}</strong>
     </p>
     <p v-if="usage.status === 'pending_acceptance'" class="muted">
       结束记录已保存，等待管理员验收。
@@ -34,6 +34,24 @@ const savedPhotos = computed(() =>
       <div>
         <dt>提交人</dt>
         <dd>{{ usage.submitted_by?.name || '未记录' }}</dd>
+      </div>
+    </dl>
+    <dl v-if="usage.handover" class="handover-facts">
+      <div>
+        <dt>交接对象</dt>
+        <dd>
+          {{ usage.handover.recipient.name }}（{{
+            usage.handover.recipient.account
+          }}）
+        </dd>
+      </div>
+      <div>
+        <dt>交出确认</dt>
+        <dd>{{ usage.handover.sender.name }} · {{ usage.handover.sent_at }}</dd>
+      </div>
+      <div>
+        <dt>接收确认</dt>
+        <dd>{{ usage.handover.received_at || '等待确认' }}</dd>
       </div>
     </dl>
     <template v-if="saved">

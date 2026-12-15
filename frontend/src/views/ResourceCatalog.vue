@@ -5,7 +5,7 @@ import type { LaboratoryOption, Resource } from '../types/resources'
 import ResourceDetailView from './ResourceDetailView.vue'
 import AppIcon from '../components/AppIcon.vue'
 
-defineProps<{ canBookEquipment: boolean }>()
+defineProps<{ canBookEquipment: boolean; studentCatalog: boolean }>()
 
 const laboratories = ref<LaboratoryOption[]>([])
 const resources = ref<Resource[]>([])
@@ -80,7 +80,8 @@ onMounted(search)
     <header class="catalog-heading">
       <div>
         <h2 id="catalog-heading">找到合适的实验资源</h2>
-        <p>查看场地、设备与运行状态，安排使用时间。</p>
+        <p v-if="studentCatalog">显示你有权预约的实验室和设备。</p>
+        <p v-else>查看场地、设备与运行状态，安排使用时间。</p>
       </div>
       <span v-if="!loading && !errorMessage" class="count-label"
         >{{ visibleResources.length }} 项资源</span
@@ -116,7 +117,11 @@ onMounted(search)
         <button class="dark-button" type="submit">查询</button>
         <div class="filter-bottom">
           <label class="visually-hidden" for="resource-laboratory">实验室</label
-          ><select id="resource-laboratory" v-model="laboratoryId">
+          ><select
+            id="resource-laboratory"
+            v-model="laboratoryId"
+            @change="search"
+          >
             <option value="">全部实验室</option>
             <option v-for="lab in laboratories" :key="lab.id" :value="lab.id">
               {{ lab.code }} · {{ lab.name }}
@@ -161,7 +166,9 @@ onMounted(search)
                   <p class="resource-meta">
                     {{ resource.type === 'laboratory' ? '实验室' : '设备' }} ·
                     <template v-if="resource.type === 'equipment'"
-                      >{{ resource.laboratory.code }} · </template
+                      >{{ resource.laboratory.name }}（{{
+                        resource.laboratory.code
+                      }}） · </template
                     >{{ resource.code }}
                   </p>
                 </div>

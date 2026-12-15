@@ -127,7 +127,7 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
                 return;
             }
             self->database->execSqlAsync(
-                "INSERT INTO students(campus_id, name) VALUES($1, $2) "
+                "INSERT INTO students(campus_id, name, last_login_at) VALUES($1, $2, now()) "
                 "ON CONFLICT(campus_id) DO UPDATE SET name=EXCLUDED.name, last_login_at=now() "
                 "RETURNING id, campus_id, name",
                 [session, callback](const drogon::orm::Result &rows) {
@@ -164,7 +164,7 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
         }
         auto self = shared_from_this();
         database->execSqlAsync(
-            "SELECT id, account, name, role, password_salt, password_hash FROM local_accounts WHERE account=$1",
+            "SELECT id, account, name, role, platform_admin, password_salt, password_hash FROM local_accounts WHERE account=$1",
             [self, session, callback, password = (*body)["password"].asString()](const drogon::orm::Result &rows) {
                 if (rows.empty())
                 {
@@ -176,6 +176,8 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
                 user["account"] = rows[0]["account"].as<std::string>();
                 user["name"] = rows[0]["name"].as<std::string>();
                 user["role"] = rows[0]["role"].as<std::string>();
+                if (user["role"] == "administrator")
+                    user["platform_admin"] = rows[0]["platform_admin"].as<bool>();
                 auto salt = rows[0]["password_salt"].as<std::string>();
                 auto digest = rows[0]["password_hash"].as<std::string>();
                 self->passwords.runTaskInQueue([self, session, callback, user, salt, digest, password] {
@@ -224,10 +226,7 @@ class StudentAuth : public std::enable_shared_from_this<StudentAuth>
             error(callback, 400, "实验室编号无效。");
             return;
         }
-        std::string sql = "SELECT l.id, l.code, l.name FROM laboratories l "
-                          "JOIN administrator_labs m ON m.lab_id=l.id "
-                          "JOIN local_accounts a ON a.id=m.account_id "
-                          "WHERE a.id=$1 AND a.role='administrator'";
+        std::string sql = "SELECT l.id, l.code, l.name FROM laboratories l WHERE can_manage_lab($1,l.id)";
         if (!labId.empty()) sql += " AND l.id=$2";
         sql += " ORDER BY l.code";
         auto success = [callback, labId](const drogon::orm::Result &rows) {

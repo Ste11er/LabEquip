@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import UsageRegistration from './UsageRegistration.vue'
 import ResourceDetailView from './ResourceDetailView.vue'
+import IncomingHandover from './IncomingHandover.vue'
 import {
   cancelReservation,
   myReservation,
@@ -19,6 +20,7 @@ const detailLoading = ref(false)
 const errorMessage = ref('')
 const detailError = ref('')
 const selected = ref<MyReservation | null>(null)
+const reservationDetail = ref<HTMLElement | null>(null)
 const rescheduling = ref(false)
 const rescheduleNotice = ref('')
 const cancelDialog = ref<HTMLDialogElement | null>(null)
@@ -56,6 +58,8 @@ async function openReservation(id: string) {
   selected.value = null
   try {
     selected.value = await myReservation(id)
+    await nextTick()
+    reservationDetail.value?.focus()
   } catch (error) {
     detailError.value =
       error instanceof Error ? error.message : '预约详情查询失败。'
@@ -123,7 +127,22 @@ async function submitCancellation() {
   }
 }
 
-onMounted(refresh)
+let timer: ReturnType<typeof setInterval>
+onMounted(() => {
+  void refresh()
+  timer = setInterval(async () => {
+    const current = result.value
+    if (!current || loading.value) return
+    try {
+      const latest = await myReservations()
+      if (current === result.value)
+        current.overtime_notifications = latest.overtime_notifications
+    } catch {
+      // The next poll or a manual refresh will retry.
+    }
+  }, 10_000)
+})
+onUnmounted(() => clearInterval(timer))
 </script>
 
 <template>
@@ -157,6 +176,37 @@ onMounted(refresh)
       {{ errorMessage }}
     </p>
     <template v-else-if="result">
+      <section
+        v-if="result.overtime_notifications?.length"
+        class="notifications"
+        aria-label="使用超时通知"
+      >
+        <h3><AppIcon name="bell" />使用超时通知</h3>
+        <ul>
+          <li
+            v-for="notice in result.overtime_notifications"
+            :key="notice.reservation_id"
+          >
+            <p>
+              {{ notice.resource_name }} 的预约已于
+              {{ notice.scheduled_end }} 届满（北京时间）。
+            </p>
+            <p>
+              {{
+                notice.usage_ended
+                  ? '已登记实际结束时间。'
+                  : '使用尚未结束，请处理结束检查与交接。'
+              }}
+            </p>
+            <button
+              :disabled="detailLoading || registering"
+              @click="openReservation(notice.reservation_id)"
+            >
+              查看结束检查 #{{ notice.reservation_id }}
+            </button>
+          </li>
+        </ul>
+      </section>
       <section
         v-if="result.notifications.length"
         class="notifications"
@@ -269,7 +319,9 @@ onMounted(refresh)
                         }}</small
                       >
                     </template>
-                    <template v-else>预约已确认</template>
+                    <template v-else>{{
+                      item.handover_pending ? '有待接收交接' : '预约已确认'
+                    }}</template>
                   </div>
                 </td>
               </tr>
@@ -285,8 +337,10 @@ onMounted(refresh)
     <p v-if="detailError" class="error" role="alert">{{ detailError }}</p>
     <section
       v-if="selected"
+      ref="reservationDetail"
       class="reservation-detail"
       aria-label="本人预约详情"
+      tabindex="-1"
     >
       <h3>预约 #{{ selected.id }} · {{ selected.resource.name }}</h3>
       <p>
@@ -352,6 +406,12 @@ onMounted(refresh)
           }}（北京时间）
         </p>
       </template>
+      <IncomingHandover
+        v-if="selected.status === 'confirmed'"
+        :key="selected.id"
+        :reservation-id="selected.id"
+        @received="refreshAfterUsage"
+      />
       <UsageRegistration
         :reservation="selected"
         :user="user"

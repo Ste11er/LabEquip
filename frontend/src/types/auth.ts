@@ -10,6 +10,7 @@ export interface LocalUser {
   account: string
   name: string
   role: 'teacher' | 'administrator'
+  platform_admin?: boolean
 }
 
 export type AuthenticatedUser = Student | LocalUser

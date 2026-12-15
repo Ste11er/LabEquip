@@ -30,11 +30,11 @@
 
 ## 跨实验室资源查询
 
-学生、教师及管理员登录后均可读取全部实验室的场地和设备，查询权限不代表准入、设备资格或管理权限。未登录返回 401，数据库查询失败返回 503。
+学生查询按会话身份校验实验室准入、设备资格和资源状态。实验室内若有停用设备，整室不出现在学生结果中，仍可返回符合条件的单台设备。教师及管理员查询包含所有运行状态。未登录返回 401，数据库查询失败返回 503。
 
 | 方法与路径 | 参数 | 成功响应 |
 | --- | --- | --- |
-| `GET /api/labs` | 无 | `{"laboratories":[{"id":"1","code":"LAB-001","name":"教学实验室"}]}`，包含关闭的实验室，按编号排序 |
+| `GET /api/labs` | 无 | `{"laboratories":[{"id":"1","code":"LAB-001","name":"教学实验室"}]}`，按编号排序。对学生返回至少有一项可预约资源的实验室 |
 | `GET /api/resources` | 可选 `lab_id`（实验室 ID）、`name`（资源名称） | `{"resources":[资源对象]}`，无结果为 `{"resources":[]}` |
 
 两个筛选条件同时生效。省略参数或传空字符串表示不限制；名称去除首尾空白后，按不区分大小写的字面子串匹配，`%` 和 `_` 不作通配符。`lab_id` 接受不超过 18 位的数字 ID，无对应实验室返回空数组，格式无效返回 400。结果按实验室编号、场地优先、资源编号排序，返回满足条件的全部资源。
@@ -65,11 +65,11 @@
 
 `type` 为 `laboratory`（场地）或 `equipment`（设备），资源标识由 `type` 和 `id` 共同确定。场地的 `laboratory` 指向自身；设备通过外键归属实验室，地点来自实验室，名称和用途来自设备记录。地点和用途尚未填写时返回空字符串。
 
-`status` 表示资源自身运行状态，`active` 为正常，`disabled` 为实验室已关闭或设备已停用。`laboratory.status` 单独返回实验室状态；设备自身正常也可能受实验室关闭限制。查询保留所有运行状态的资源，详情接口提供使用条件及时间安排。
+`status` 表示资源自身运行状态，`active` 为正常，`disabled` 为实验室已关闭或设备已停用。`laboratory.status` 单独返回实验室状态；设备自身正常也可能受实验室关闭限制。具体开放时间和占用由详情接口提供。
 
 ## 资源详情与半小时时段
 
-`GET /api/resources/{type}/{id}?date=YYYY-MM-DD`，权限与资源查询相同。`type` 为 `laboratory` 或 `equipment`，`id` 为不超过 18 位的数字 ID。省略或留空 `date` 使用北京时间当天；日期须为有效的 `YYYY-MM-DD`，包括正确的闰年日期。参数无效返回 400，资源不存在返回 404，未登录返回 401，数据库失败返回 503。
+`GET /api/resources/{type}/{id}?date=YYYY-MM-DD`，要求已登录。`type` 为 `laboratory` 或 `equipment`，`id` 为不超过 18 位的数字 ID。省略或留空 `date` 使用北京时间当天；日期须为有效的 `YYYY-MM-DD`，包括正确的闰年日期。参数无效返回 400，资源不存在返回 404，未登录返回 401，数据库失败返回 503。
 
 成功响应结构如下，`resource` 与查询列表中的单个资源结构一致：
 
@@ -193,7 +193,7 @@
 | 方法与路径 | 请求／响应 |
 | --- | --- |
 | `POST /api/reservations/{id}/usage` | 负责人登记到场人员、设备操作者和实际开始时间，成功返回 201、`usage` 和 `timezone` |
-| `GET /api/reservations/{id}/usage` | 负责人读取本次使用记录，成功返回 200、`usage` 和 `timezone`；尚未登记时 `usage` 为 `null` |
+| `GET /api/reservations/{id}/usage` | 负责人读取 `usage`、`timezone` 和本次预约范围内的 `resources`；尚未登记时 `usage` 为 `null` |
 
 两个接口要求学生或教师会话，按预约负责人身份和本地 ID 限定范围。未登录返回 401，管理员访问返回 403，他人预约及不存在的预约均返回 404。
 
@@ -201,13 +201,14 @@
 
 ```json
 {
+  "confirmed":true,
   "started_at":"2030-06-01 09:05:00",
   "participants":[{"role":"teacher","id":"8"}],
   "operators":[{"equipment_id":"3","role":"teacher","id":"8"}]
 }
 ```
 
-`participants` 和 `operators` 均为必填数组。负责人自动登记到场，其他到场人员须来自原预约的参与者列表。`role` 取 `student` 或 `teacher`，`id` 为对应身份的本地编号字符串。设备操作者须已到场，设备须属于本次预约范围。单台设备预约须将负责人登记为该设备的操作者；整室预约可只登记到场人员。
+`confirmed` 必须是布尔值 `true`，由使用人核对后提交，缺失或未确认返回 400。`participants` 和 `operators` 均为必填数组。负责人自动登记到场，其他到场人员须来自原预约的参与者列表。`role` 取 `student` 或 `teacher`，`id` 为对应身份的本地编号字符串。设备操作者须已到场，设备须属于本次预约范围。单台设备预约须将负责人登记为该设备的操作者；整室预约可只登记到场人员。
 
 `started_at` 可省略，省略时取服务端当前时间。填写时使用北京时间 `YYYY-MM-DD HH:MM:SS`。登记须在预约时段内进行，实际开始时间须落在该时段内且不晚于服务端当前时间。尚未开始、已过期、已取消或已登记使用的预约返回 409；实际开始时间格式或取值无效返回 400。
 
@@ -248,6 +249,10 @@
 | `POST /api/reservations/{id}/handover/attachments` | 上传照片，成功返回 201 及 `attachment` 元数据 |
 | `GET /api/usage-attachments/{id}` | 返回照片原始字节及对应图片 Content-Type |
 | `POST /api/reservations/{id}/handover` | 提交结束检查，成功返回 200、`message` 和已保存的 `usage` |
+| `POST /api/reservations/{id}/handover/end` | 提交 `{"ended_at":"2030-06-01 10:15:00"}`，先登记实际结束时间，稍后可提交检查 |
+| `GET /api/reservations/{id}/handover/incoming` | 接收人查询自己的接续预约，返回待接收的 `incoming` 列表 |
+| `POST /api/reservations/{id}/handover/incoming` | 接收人提交 `{"source_reservation_id":"42"}` 确认接收，成功后结束检查进入待验收 |
+| `POST /api/reservations/{id}/handover/refresh-transfer` | 交出人提交 `{}`，按当前接续安排更新待接收记录 |
 
 负责人按会话身份及本地 ID 读取和提交自己的记录。当前有管理权限的管理员可读取结束记录和照片，不能代替负责人上传或提交。他人记录返回 404，管理员无管理权限返回 403（照片统一返回 404）。尚未开始使用返回 409。结束提交不再要求准入、设备资格或资源正常，已开始使用即使受到撤权或停用影响也可归还。
 
@@ -289,9 +294,19 @@
 
 `ended_at` 使用北京时间 `YYYY-MM-DD HH:MM:SS`，不得早于实际开始或晚于服务端当前时间；可以跨天和超过预约结束时间，原预约时段不变。提交人和提交时间由服务端确定。
 
-成功提交将 `usage.status` 从 `in_progress` 改为 `pending_acceptance`，保存 `ended_at`、`submitted_at`、`submitted_by` 和 `end_checks`。`end_checks` 包含配置版本、每项当时的名称与要求、回答、照片编号和标准检查说明；后续配置变更不会改写这份快照。结束记录可通过原使用查询和本节 GET 接口读取。既有使用记录升级后默认为 `in_progress`，结束字段为 `null`。
+交接详情的 `next_reservation` 返回下一条有效接续预约。整室使用匹配同室预约，单台设备使用同时匹配同设备和所属整室预约。接续预约可在未来日期，须尚未结束。若该预约的负责人是本人，按自行检查处理。有接收人时，交出人提交检查时须带回 `next_reservation_id` 和 `next_starts_at`，分别对应预览的 `reservation_id` 和 `starts_at`。接收人独立确认后才进入 `pending_acceptance`。若接续预约变更，接口返回 409，交出人可刷新并更新交接对象。已保存的检查可沿用。
+
+自行提交或接收确认成功后，`usage.status` 为 `pending_acceptance`，并保存结束时间、提交时间、提交人及检查快照。交接流程另保存 `usage.handover` 的接收预约、双方身份、交出时间和接收时间。检查快照保存配置版本、项目要求、回答、照片编号及标准检查说明。
 
 重复提交、提交后上传照片返回 409；并发提交只有一次成功。数据库失败返回 503，结束状态、时间及快照共同回滚。结果不确定时先 GET 核对原记录，不自动重发 POST。待验收不会自动完成交接、停用资源或延长预约；管理员验收和整改由 PB-09 处理。
+
+### 使用超时通知（T-038）
+
+服务端约每 10 秒检查预约结束时间，为尚未登记实际结束的使用写入一次通知。`GET /api/reservations/me` 的 `overtime_notifications` 返回本人预约编号、资源名称、北京时间的 `scheduled_end` 和 `notified_at`，以及是否已经登记实际结束。超时后完成使用时，历史通知仍可查阅。
+
+### 设备状态与结束检查总览（T-039）
+
+`GET /api/admin/labs/{id}/equipment-checks` 返回实验室内每台设备的 `status`、`laboratory_status` 与 `checks`，检查按实际开始时间倒序排列。整室预约按已登记的实际操作设备列入。每项返回预约编号、负责人、预约日期、实际时间和 `progress`（`in_use`、`unsubmitted`、`waiting_for_handover`、`submitted` 或 `accepted`）。管理权限逐次校验，无权访问返回 403。
 
 ## 验收与整改（PB-09，T-019）
 
@@ -515,8 +530,8 @@
 
 | 方法与路径 | 成功响应 | 权限 |
 | --- | --- | --- |
-| `GET /api/admin/labs` | `{"laboratories":[{"id":"1","code":"LAB-001","name":"教学实验室"}]}` | 仅管理员，返回数据库中明确分配给该账号的实验室；未分配时为空数组 |
-| `GET /api/admin/labs/{id}` | `{"laboratory":{"id":"1","code":"LAB-001","name":"教学实验室"}}` | 每次请求查询管理关系；无分配返回 403，非数字 ID 返回 400 |
+| `GET /api/admin/labs` | `{"laboratories":[{"id":"1","code":"LAB-001","name":"教学实验室"}]}` | 平台管理员可读取全部实验室，实验室管理员可读取已获分配的实验室 |
+| `GET /api/admin/labs/{id}` | `{"laboratory":{"id":"1","code":"LAB-001","name":"教学实验室"}}` | 每次请求校验平台权限或管理关系；无权限返回 403，非数字 ID 返回 400 |
 
 未登录请求返回 401，学生和教师请求返回 403。查询不接受客户端提供的角色或实验室授权列表；移除数据库中的管理关系后，该会话对对应实验室的下一次读取即被拒绝。本接口提供管理范围的编号和名称；完整档案通过以下档案接口维护。
 
@@ -532,10 +547,10 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 
 | 方法与路径 | 请求／响应 |
 | --- | --- |
-| `GET /api/admin/labs/{id}/archives` | 返回 `laboratory`、`equipment`、`managers`、`administrator_options`、`history` |
+| `GET /api/admin/labs/{id}/archives` | 返回 `laboratory`、`equipment`、`managers`、`administrator_options`、`history` 和 `can_assign_managers` |
 | `POST /api/admin/labs/{id}/archives/laboratory` | 保存实验室 `name`、`location`、`purpose`、`responsible_person`，均为必填文字 |
 | `POST /api/admin/labs/{id}/archives/equipment` | 登记或编辑设备，字段见下例；提供 `id` 时编辑，不提供或空字符串时新增 |
-| `POST /api/admin/labs/{id}/archives/managers` | `{"ids":["管理员账号的本地ID"]}`，仅接受预建管理员；空数组清除管理关系 |
+| `POST /api/admin/labs/{id}/archives/managers` | 平台管理员提交 `{"ids":["实验室管理员账号的本地ID"]}` 更新授权；空数组清除分配 |
 
 设备请求示例：
 
@@ -554,7 +569,7 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 
 除 `id` 外字段均须提供，`qualification_requirement` 可为空字符串。日期须为有效的 YYYY-MM-DD，验收不早于购入。`code` 全局唯一；设备归属由路径中的实验室确定，客户端不能通过 `laboratory_id` 调拨设备，也不能通过状态字段停用资源。
 
-保存成功返回 `200 {"message":"档案已保存。"}`。无效资料返回 400，编辑其他实验室或不存在的设备返回 404，重复编号返回 409；设备有尚未结束的有效整室或单台预约时，修改资格要求返回 409。数据库失败返回 503，资料及历史均不提交。移除本人管理关系的当前请求可成功，下一次请求立即按新关系校验。
+保存成功返回 `200 {"message":"档案已保存。"}`。无效资料返回 400，编辑其他实验室或不存在的设备返回 404，重复编号返回 409；设备有尚未结束的有效整室或单台预约时，修改资格要求返回 409。数据库失败返回 503，资料及历史均不提交。撤销授权后，该账号的下一次请求立即按新关系校验。
 
 `history` 按编号倒序返回，每项包含 `id`、`action`（`laboratory`／`equipment`／`managers`）、`before_data`、`after_data`、`actor_name` 和 `recorded_at`。档案快照保留当次完整资料，新增设备的 `before_data` 为 `null`；管理员关系快照为账号 ID 数组。时间格式为 YYYY-MM-DD HH:MM:SS，按北京时间输出。
 
@@ -576,9 +591,10 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 | `POST /api/admin/labs/{id}/conditions/opening` | `{"equipment_id":"","date":"2030-06-01","windows":[{"start_minute":540,"end_minute":1020}]}`；设备 ID 为空时维护实验室，否则维护该设备 |
 | `POST /api/admin/labs/{id}/conditions/permission` | `{"person":{"role":"student","id":"1"},"type":"admission","grant":true}`；`grant:false` 撤销，人员角色仅可为学生或教师 |
 | 同上，单台资格 | `{"person":{"role":"teacher","id":"1"},"type":"qualification","equipment_id":"5","grant":true}` |
-| 同上，类别资格 | 使用 `category_id` 代替 `equipment_id`，两者只能提供一种 |
+| 同上，类别资格 | 提交 `category_id`，服务器将在管理员可管理的相关实验室批量登记或撤销该类别资格 |
 | `POST /api/admin/labs/{id}/conditions/category` | `{"equipment_id":"5","code":"SCOPE","name":"示波器"}` 新建类别并归类；或 `{"equipment_id":"5","category_id":"2"}` 归入已有类别 |
 | `POST /api/admin/labs/{id}/conditions/requirement` | `{"access_requirement":"完成安全培训并取得准入"}`，更新实验室准入说明 |
+| `POST /api/admin/labs/{id}/conditions/student` | `{"campus_id":"000042","name":"学生姓名"}`，添加或认领学号记录并授予当前实验室准入；已有学号保留当前姓名及登录信息 |
 
 `openings` 每项包含 `resource_type`、`resource_id`、`opening_date`、`start_minute` 和 `end_minute`。保存替换目标资源当天的全部区间，`windows:[]` 清空当天安排。日期采用有效 YYYY-MM-DD，区间满足 `0 ≤ start < end ≤ 1440`，起止均为 30 的倍数。设备开放须被实验室开放覆盖，现有有效预约的区间仍须完整开放；失败整笔回滚。
 
@@ -586,7 +602,7 @@ ZZU.Py 依赖固定在 `requirements.txt` 指定的提交，认证调用按该�
 
 `people` 仅包含已登记学生和教师的 `id`、`role`、`account`、`name`。学生与教师 ID 各自独立。`permissions` 每项包含 `type`、`role`、`person_id`、`equipment_id`、`category_id`，准入记录的设备／类别字段为空；资格只关联单台设备或类别。资格不能替代实验室准入，负责人权限不转授参与者。
 
-类别授权是全局类别范围，要求管理员能管理全部相关实验室；若不满足，返回 403 且不更改授权。类别编号唯一，设备有尚未结束的有效整室或单台预约时不能改类；实验室准入说明变更同样保护有效预约。
+类别资格按类别和实验室保存。查询返回 `category_scopes`，列出相关受管实验室及 `device_count`，`permissions` 每项带有 `laboratory_id`。授予覆盖管理范围内当前有同类设备的实验室，撤销只移除管理范围内的对应资格。两类操作均保留其他实验室的授权。学生搜索、预约和开始使用均按设备所属实验室检查类别资格。类别编号唯一，设备有尚未结束的有效整室或单台预约时不能改类；准入说明变更同样保护有效预约。
 
 所有成功保存返回：
 

@@ -14,7 +14,7 @@ import type {
   ManagedReservationFilters,
   ClassRosterStudent,
 } from '../types/resources'
-import type { UsageInput, UsageRecord } from '../types/usage'
+import type { UsageInput, UsageRecord, UsageResource } from '../types/usage'
 
 const submissionErrors = {
   booking: {
@@ -159,19 +159,15 @@ export function cancelReservation(
   )
 }
 
-export async function reservationUsage(
+export function reservationUsage(
   id: string,
-): Promise<UsageRecord | null> {
-  return (
-    await request<{ usage: UsageRecord | null }>(
-      `/reservations/${encodeURIComponent(id)}/usage`,
-    )
-  ).usage
+): Promise<{ usage: UsageRecord | null; resources: UsageResource[] }> {
+  return request(`/reservations/${encodeURIComponent(id)}/usage`)
 }
 
 export function registerUsage(
   id: string,
-  input: UsageInput,
+  input: UsageInput & { confirmed: true },
 ): Promise<{ message: string; usage: UsageRecord }> {
   return request(
     `/reservations/${encodeURIComponent(id)}/usage`,

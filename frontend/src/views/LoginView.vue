@@ -36,7 +36,9 @@ const currentView = ref<
 >('resources')
 const roleName = computed(() =>
   user.value?.role === 'administrator'
-    ? '实验室管理员'
+    ? user.value.platform_admin
+      ? '平台管理员'
+      : '实验室管理员'
     : user.value?.role === 'teacher'
       ? '教师'
       : '学生',
@@ -226,6 +228,7 @@ onMounted(async () => {
         v-if="currentView === 'resources'"
         ref="catalog"
         :can-book-equipment="user.role !== 'administrator'"
+        :student-catalog="user.role === 'student'"
       />
       <MyReservationsView
         v-else-if="
@@ -238,7 +241,6 @@ onMounted(async () => {
           currentView === 'management' && user.role === 'administrator'
         "
         :laboratories="labs"
-        :account-id="user.id"
         :user="user"
         @updated="refreshLabs"
       />

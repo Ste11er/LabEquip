@@ -197,3 +197,86 @@ def check_usage_handover(student, psql):
     sql(f'DELETE FROM administrator_labs WHERE account_id={aid} AND lab_id={lab}')
     assert admin.request(path(r))[0] == 403 and download(admin,photo_id)[0] == 404
     print('PASS T-017 teacher ownership, empty config, concurrent submit/config edits, live read authorization and atomic rollback')
+
+    flow_lab = sql("INSERT INTO laboratories(code,name) VALUES('FOLLOW-LAB','交接总览实验室') RETURNING id").splitlines()[0]
+    flow_device = sql(f"INSERT INTO equipment(code,name,laboratory_id) VALUES('FOLLOW-E','交接设备',{flow_lab}) RETURNING id").splitlines()[0]
+    idle_device = sql(f"INSERT INTO equipment(code,name,laboratory_id,status) VALUES('FOLLOW-IDLE','停用设备',{flow_lab},'disabled') RETURNING id").splitlines()[0]
+    sql(f'INSERT INTO administrator_labs VALUES({aid},{flow_lab})')
+    today = "(now() AT TIME ZONE 'Asia/Shanghai')::date"
+
+    def new_booking(device, owner, value, day, start, end):
+        return sql(f"""INSERT INTO reservations(equipment_id,{owner},booking_date,start_minute,end_minute)
+            VALUES({device},{value},{day},{start},{end}) RETURNING id""").splitlines()[0]
+
+    before = new_booking(flow_device,'student_id',sid,today,0,30)
+    next_id = new_booking(flow_device,'local_account_id',tid,today+'+1',0,30)
+    room = sql(f"""INSERT INTO reservations(laboratory_id,student_id,booking_date,start_minute,end_minute)
+        VALUES({flow_lab},{sid},{today}-1,0,30) RETURNING id""").splitlines()[0]
+    sql(f"""INSERT INTO usage_records(reservation_id,started_at) VALUES({before},clock_timestamp()-interval '1 hour');
+        INSERT INTO usage_records(reservation_id,started_at,operators)
+        VALUES({room},clock_timestamp()-interval '2 days',jsonb_build_array(jsonb_build_object('equipment_id','{idle_device}')));
+    """)
+    checks_path = f'/api/admin/labs/{flow_lab}/equipment-checks'
+    assert student.request(checks_path)[0] == 403 and outsider.request(checks_path)[0] == 403
+
+    def checks():
+        status,result,_ = admin.request(checks_path)
+        assert status == 200,result
+        by_device = {entry['id']:entry for entry in result['equipment']}
+        assert by_device[idle_device]['status'] == 'disabled'
+        assert by_device[idle_device]['checks'][0]['reservation_id'] == room
+        return by_device[flow_device]['checks'][0]
+
+    assert checks()['progress'] == 'in_use'
+    # The recurring backend scan writes a persistent notification even without a list request.
+    for _ in range(65):
+        if sql(f'SELECT overtime_notified_at IS NOT NULL FROM usage_records WHERE reservation_id={room}') == 't':
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError('The background overtime check did not write a notification')
+    def alerts(client):
+        return [notice for notice in client.request('/api/reservations/me')[1]['overtime_notifications']
+                if notice['reservation_id'] == room]
+    first_alert = alerts(student)
+    assert len(first_alert) == 1 and first_alert[0]['scheduled_end'].endswith('00:30:00')
+    assert not first_alert[0]['usage_ended'] and alerts(teacher) == []
+    sql('SELECT notify_overtime_usage()')
+    assert alerts(student) == first_alert
+    print('PASS T-038 background delivery, owner privacy and repeat scans preserve one notification')
+
+    ended = sql("SELECT to_char(clock_timestamp() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')")
+    assert student.request(path(before)+'/end',dict(ended_at=ended))[0] == 200
+    assert checks()['progress'] == 'unsubmitted'
+    overview = student.request(path(before))[1]
+    assert overview['next_reservation']['recipient']['id'] == tid
+    handoff = dict(payload(revision=0),checks=[],ended_at=ended,
+        next_reservation_id=next_id,next_starts_at=overview['next_reservation']['starts_at'])
+    assert student.request(path(before),dict(handoff,next_reservation_id='99999'))[0] == 409
+    status,detail,_ = student.request(path(before),handoff)
+    assert status == 200 and detail['usage']['handover']['received_at'] is None,detail
+    assert checks()['progress'] == 'waiting_for_handover'
+    incoming_path = path(next_id)+'/incoming'
+    assert other.request(incoming_path)[0] == 404
+    assert student.request(incoming_path,dict(source_reservation_id=before))[0] == 404
+    assert [entry['reservation_id'] for entry in teacher.request(incoming_path)[1]['incoming']] == [before]
+    # A rescheduled target must be reconfirmed by the sender before the recipient can accept.
+    sql(f'UPDATE reservations SET start_minute=30,end_minute=60 WHERE id={next_id}')
+    assert teacher.request(incoming_path,dict(source_reservation_id=before))[0] == 409
+    assert student.request(path(before)+'/refresh-transfer',{})[0] == 200
+    assert teacher.request(incoming_path,dict(source_reservation_id=before))[0] == 200
+    both = student.request(path(before))[1]['usage']
+    assert both['status'] == 'pending_acceptance' and both['handover']['received_at']
+    assert both['handover']['sender']['id'] == sid and both['handover']['recipient']['id'] == tid
+    assert teacher.request(incoming_path,dict(source_reservation_id=before))[0] == 200
+    assert student.request(path(before))[1]['usage'] == both
+    print('PASS T-037 bilateral confirmation, stale successor refresh, recipient authorization and stable receipt')
+
+    assert checks()['progress'] == 'submitted'
+    assert admin.request(f'/api/admin/labs/{flow_lab}/handovers/{before}/review',dict(action='accept',revision=0,opinion='验收通过'))[0] == 200
+    assert checks()['progress'] == 'accepted'
+    solo = dict(payload(revision=0),ended_at=ended,checks=[])
+    status, saved, _ = student.request(path(room),solo)
+    assert status == 200 and saved['usage']['handover'] is None and saved['usage']['status'] == 'pending_acceptance',saved
+    assert alerts(student)[0]['usage_ended']
+    print('PASS T-039 scoped equipment states, room operators, unfinished and acceptance progress; T-037 solo end checks')

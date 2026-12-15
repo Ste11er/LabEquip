@@ -42,6 +42,7 @@ export interface ArchiveHistory {
   recorded_at: string
 }
 export interface Archives {
+  can_assign_managers: boolean
   laboratory: LaboratoryArchive
   equipment: EquipmentArchive[]
   managers: string[]

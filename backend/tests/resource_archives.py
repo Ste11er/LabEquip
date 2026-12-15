@@ -63,15 +63,33 @@ def check_archives(student, psql):
     print('PASS PB-02 archives create/edit, unique number, valid ownership/dates, history, public metadata and existing reservation protection')
     a = sql("SELECT id FROM local_accounts WHERE account='admin-a'")
     b = sql("SELECT id FROM local_accounts WHERE account='admin-b'")
-    assert save('managers',{'ids':[teacher_id]})[0]==400
-    assert save('managers',{'ids':[a,b]})[0]==200
+    platform = type(student)()
+    status, response, _ = platform.request('/local/login',{'account':'platform-a','password':'Platform-pass-42'})
+    assert status == 200 and response['user']['platform_admin'] is True
+    all_labs = platform.request('/api/admin/labs')[1]['laboratories']
+    assert {lab,other} <= {item['id'] for item in all_labs}
+    assert not read()['can_assign_managers'] and read(platform)['can_assign_managers']
+    assert save('managers',{'ids':[a,b],'platform_admin':True})[0]==403
+    assert save('managers',{'ids':[teacher_id]},platform)[0]==400
+    assert save('managers',{'ids':[a,b]},platform)[0]==200
     second = type(student)()
     second.request('/local/login',{'account':'admin-b','password':'Admin-pass-43'})
     assert second.request(path)[0]==200
-    assert save('managers',{'ids':[b]})[0]==200
+    assert save('managers',{'ids':[b]},platform)[0]==200
     assert admin.request(path)[0]==403
     assert save('laboratory',form)[0]==403
-    assert save('managers',{'ids':[a,b]},second)[0]==200
+    assert save('managers',{'ids':[a,b]},second)[0]==403
+    assert save('managers',{'ids':[a,b]},platform)[0]==200
+    other_path=f'/api/admin/labs/{other}'
+    assert platform.request(other_path+'/archives/laboratory',dict(form,name='平台维护档案'))[0]==200
+    assert platform.request(other_path+'/faults')[0]==200
+    assert platform.request(other_path+'/reservations')[0]==200
+    assert platform.request(other_path+'/handovers')[0]==200
+    platform_id=response['user']['id']
+    sql(f"UPDATE local_accounts SET platform_admin=false WHERE id={platform_id}")
+    assert platform.request(other_path+'/archives')[0]==403
+    assert save('managers',{'ids':[a,b]},platform)[0]==403
+    sql(f"UPDATE local_accounts SET platform_admin=true WHERE id={platform_id}")
     sql(f"UPDATE local_accounts SET role='teacher' WHERE id={a}")
     assert admin.request(path)[0]==403
     sql(f"UPDATE local_accounts SET role='administrator' WHERE id={a}")
@@ -81,6 +99,18 @@ def check_archives(student, psql):
     assert sql(f'SELECT name FROM laboratories WHERE id={lab}')==before
     sql('ALTER TABLE archive_history_unavailable RENAME TO resource_archive_history')
     print('PASS PB-02 live manager/role checks, relationship edits, tenant isolation and history failure rolls back archive write')
+
+    enroll = f'/api/admin/labs/{lab}/conditions/student'
+    candidate = {'campus_id':'000042','name':'预录学生'}
+    assert student.request(enroll,candidate)[0]==403
+    assert admin.request(other_path+'/conditions/student',candidate)[0]==403
+    assert admin.request(enroll,dict(candidate,name=' '))[0]==400
+    assert admin.request(enroll,candidate)[0]==200
+    assert admin.request(enroll,dict(candidate,name='不会覆盖已有姓名'))[0]==200
+    assert platform.request(other_path+'/conditions/student',candidate)[0]==200
+    assert sql("SELECT name FROM students WHERE campus_id='000042' AND last_login_at IS NULL")=='预录学生'
+    assert sql("SELECT count(*) FROM laboratory_admissions a JOIN students s ON s.id=a.student_id WHERE s.campus_id='000042'")=='2'
+    print('PASS T-034 live platform scope, platform-only grants, lab-scoped enrollment and idempotent existing student handling')
 
     def batch(rows, commit=False, client=admin):
         return save('equipment-import', dict(rows=rows, commit=commit), client)

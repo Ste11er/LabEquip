@@ -1,3 +1,10 @@
+import type { Resource } from './resources'
+
+export type UsageResource = Pick<
+  Resource,
+  'id' | 'code' | 'name' | 'type' | 'status' | 'laboratory'
+>
+
 export interface UsagePersonInput {
   role: 'student' | 'teacher'
   id: string
@@ -10,6 +17,30 @@ export interface UsagePerson extends UsagePersonInput {
 
 export interface UsageOperatorInput extends UsagePersonInput {
   equipment_id: string
+}
+
+export interface NextUsageReservation {
+  reservation_id: string
+  starts_at: string
+  recipient: UsagePerson
+}
+
+export interface UsageTransfer extends NextUsageReservation {
+  sender: UsagePerson
+  sent_at: string
+  received_at: string | null
+}
+
+export interface IncomingHandover {
+  reservation_id: string
+  resource_name: string
+  resource_code: string
+  ended_at: string
+  sender: UsagePerson
+  sent_at: string
+  equipment_condition: string
+  anomalies: string
+  item_handover: string
 }
 
 export interface UsageInput {
@@ -30,6 +61,7 @@ export interface UsageRecord {
   submitted_at: string | null
   submitted_by: UsagePerson | null
   end_checks: EndChecks | null
+  handover?: UsageTransfer | null
   recorded_at: string | null
   recorded_by: UsagePerson | null
   participants: UsagePerson[]
@@ -79,6 +111,8 @@ export interface EndChecks {
 export interface HandoverInput extends Omit<EndChecks, 'checks'> {
   ended_at: string
   checks: CheckAnswer[]
+  next_reservation_id?: string
+  next_starts_at?: string
 }
 
 export interface UsageAttachment {
@@ -94,6 +128,30 @@ export interface HandoverOverview {
   usage: UsageRecord
   checklist: UsageChecklist
   attachments: UsageAttachment[]
+  next_reservation: NextUsageReservation | null
+}
+
+export interface EquipmentCheckOverview {
+  id: string
+  code: string
+  name: string
+  status: 'active' | 'disabled'
+  laboratory_status: 'active' | 'disabled'
+  checks: {
+    reservation_id: string
+    booking_date: string
+    owner_name: string
+    started_at: string
+    ended_at: string | null
+    submitted_at: string | null
+    progress:
+      | 'in_use'
+      | 'unsubmitted'
+      | 'waiting_for_handover'
+      | 'submitted'
+      | 'accepted'
+    review_status: UsageRecord['status']
+  }[]
 }
 
 export interface PhotoInput {

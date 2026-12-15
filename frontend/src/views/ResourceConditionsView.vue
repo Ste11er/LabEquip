@@ -40,6 +40,7 @@ const categoryId = ref('')
 const categoryCode = ref('')
 const categoryName = ref('')
 const peopleFilter = ref('')
+const newStudent = ref({ campus_id: '', name: '' })
 const people = computed(
   () =>
     data.value?.people.filter((person) =>
@@ -49,7 +50,28 @@ const people = computed(
 const usedCategories = computed(
   () =>
     data.value?.categories.filter((c) =>
-      data.value?.equipment.some((e) => e.category_id === c.id),
+      data.value?.category_scopes.some((scope) => scope.category_id === c.id),
+    ) || [],
+)
+const selectedCategoryScope = computed(() =>
+  (data.value?.category_scopes || [])
+    .filter((scope) => scope.category_id === targetId.value)
+    .map((scope) => {
+      const [role, id] = personKey.value.split(':')
+      const granted = data.value?.permissions.some(
+        (p) =>
+          p.role === role &&
+          p.person_id === id &&
+          p.category_id === targetId.value &&
+          p.laboratory_id === scope.laboratory_id,
+      )
+      return { ...scope, granted }
+    }),
+)
+const localPermissions = computed(
+  () =>
+    data.value?.permissions.filter(
+      (permission) => permission.laboratory_id === props.labId,
     ) || [],
 )
 const currentPermission = computed(() => {
@@ -107,7 +129,7 @@ async function refresh() {
   }
 }
 async function save(
-  action: 'opening' | 'permission' | 'category' | 'requirement',
+  action: 'opening' | 'permission' | 'category' | 'requirement' | 'student',
   payload: object,
 ) {
   if (busy.value) return
@@ -123,6 +145,7 @@ async function save(
         ? ` 已取消 ${result.cancelled_reservation_ids.length} 条不再满足条件的预约，并生成站内通知。`
         : '')
     saved = true
+    if (action === 'student') newStudent.value = { campus_id: '', name: '' }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '保存失败。'
   } finally {
@@ -357,6 +380,28 @@ onMounted(refresh)
       <div v-else-if="view === 'permission'">
         <form
           class="archive-form"
+          @submit.prevent="save('student', newStudent)"
+        >
+          <fieldset :disabled="busy">
+            <legend>添加学生到本实验室</legend>
+            <label
+              >校园学号<input
+                v-model.trim="newStudent.campus_id"
+                required
+                maxlength="128"
+            /></label>
+            <label
+              >姓名<input
+                v-model.trim="newStudent.name"
+                required
+                maxlength="128"
+            /></label>
+            <p>已有学号会沿用该学生的记录，并为其授予本实验室准入。</p>
+            <button type="submit">添加学生</button>
+          </fieldset>
+        </form>
+        <form
+          class="archive-form"
           @submit.prevent="
             save('requirement', { access_requirement: accessRequirement })
           "
@@ -419,15 +464,38 @@ onMounted(refresh)
                 </option>
               </select></label
             >
-            <p>
+            <p v-if="permissionType !== 'category'">
               当前状态：{{
                 currentPermission ? '已授权' : '未授权'
               }}。撤销后将重新核对受影响的未开始预约，不再满足条件的预约会被取消并通知。
             </p>
-            <p v-if="permissionType === 'category'">
-              类别授权覆盖该类别设备；涉及其他实验室时，需要具有全部相关实验室的管理权限。
-            </p>
-            <button class="primary" type="submit">授予权限</button
+            <template v-else-if="selectedCategoryScope.length">
+              <p>
+                一次授权覆盖以下受管实验室的同类设备。预约和使用仍需相应实验室准入。
+              </p>
+              <ul>
+                <li
+                  v-for="scope in selectedCategoryScope"
+                  :key="scope.laboratory_id"
+                >
+                  {{ scope.name }}（{{ scope.code }}） ·
+                  {{ scope.device_count }} 台
+                  <span v-if="personKey">
+                    · {{ scope.granted ? '已授权' : '未授权' }}</span
+                  >
+                </li>
+              </ul>
+              <p>撤销会重新核对这些实验室的预约，仍有单台资格的预约可保留。</p>
+            </template>
+            <button
+              class="primary"
+              type="submit"
+              :disabled="
+                permissionType === 'category' &&
+                !selectedCategoryScope.some((scope) => scope.device_count > 0)
+              "
+            >
+              授予权限</button
             ><button
               type="button"
               :disabled="!currentPermission"
@@ -437,10 +505,10 @@ onMounted(refresh)
             </button>
           </fieldset>
         </form>
-        <h3>当前授权记录</h3>
-        <p v-if="!data.permissions.length">暂无授权记录。</p>
+        <h3>本实验室授权记录</h3>
+        <p v-if="!localPermissions.length">暂无授权记录。</p>
         <article
-          v-for="(p, index) in data.permissions"
+          v-for="(p, index) in localPermissions"
           :key="index"
           class="archive-equipment"
         >

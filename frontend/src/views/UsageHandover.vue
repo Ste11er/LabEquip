@@ -2,11 +2,18 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   loadHandover,
+  recordUsageEnd,
+  refreshTransfer,
   submitHandover,
   uploadUsagePhoto,
   usagePhotoUrl,
 } from '../api/handover'
-import type { CheckAnswer, HandoverOverview, UsageRecord } from '../types/usage'
+import type {
+  CheckAnswer,
+  HandoverOverview,
+  NextUsageReservation,
+  UsageRecord,
+} from '../types/usage'
 import { blankAnswers, handoverInput, photoInput } from './usageHandover'
 import { shanghaiDateTime } from './usageRegistration'
 import EndCheckReceipt from './EndCheckReceipt.vue'
@@ -34,6 +41,18 @@ const form = reactive({
   itemHandover: '',
 })
 const submitted = computed(() => data.value?.usage.status !== 'in_progress')
+const waitingForReceiver = computed(
+  () => !submitted.value && !!data.value?.usage.handover,
+)
+const successorChanged = computed(() => {
+  const transfer = data.value?.usage.handover
+  const next = data.value?.next_reservation
+  return (
+    !!transfer &&
+    (transfer.reservation_id !== next?.reservation_id ||
+      transfer.starts_at !== next?.starts_at)
+  )
+})
 function updateProgress(record: UsageRecord) {
   if (data.value) data.value.usage = record
   emit('updated', record)
@@ -59,6 +78,8 @@ function accept(result: HandoverOverview) {
     answers.value = blankAnswers(result.checklist)
   }
   data.value = result
+  if (result.usage.ended_at)
+    form.endedAt = result.usage.ended_at.replace(' ', 'T')
   selectedPhotos.value = selectedPhotos.value.filter((id) =>
     result.attachments.some((photo) => photo.id === id),
   )
@@ -141,11 +162,32 @@ async function submit() {
     error.value = cause instanceof Error ? cause.message : '请检查填写内容。'
     return
   }
+  const next = data.value.next_reservation
+  if (next) {
+    input.next_reservation_id = next.reservation_id
+    input.next_starts_at = next.starts_at
+  }
+  await persist(() => submitHandover(props.reservationId, input))
+}
+
+async function persist(
+  save: () => Promise<{
+    usage: UsageRecord
+    message: string
+    next_reservation: NextUsageReservation | null
+  }>,
+) {
+  if (!data.value || busy.value) return
+  error.value = ''
+  notice.value = ''
   busy.value = true
   emit('busy', true)
   try {
-    const result = await submitHandover(props.reservationId, input)
+    const result = await save()
     data.value.usage = result.usage
+    data.value.next_reservation = result.next_reservation
+    if (result.usage.ended_at)
+      form.endedAt = result.usage.ended_at.replace(' ', 'T')
     notice.value = result.message
     emit('updated', result.usage)
   } catch (cause) {
@@ -156,6 +198,13 @@ async function submit() {
     busy.value = false
     emit('busy', false)
   }
+}
+function markEnded() {
+  const endedAt =
+    form.endedAt.length === 16 ? `${form.endedAt}:00` : form.endedAt
+  return persist(() =>
+    recordUsageEnd(props.reservationId, endedAt.replace('T', ' ')),
+  )
 }
 onMounted(() => {
   void read()
@@ -186,11 +235,19 @@ onUnmounted(() => {
     <p v-if="notice" class="success" role="status">{{ notice }}</p>
     <template v-if="data && !loading && !loadError">
       <EndCheckReceipt
-        v-if="submitted"
+        v-if="submitted || waitingForReceiver"
         :usage="data.usage"
         :attachments="data.attachments"
       />
       <form v-else class="handover-form" @submit.prevent="submit">
+        <p v-if="data.next_reservation">
+          接续预约 #{{ data.next_reservation.reservation_id }} ·
+          {{ data.next_reservation.starts_at }}。 交接对象为
+          {{ data.next_reservation.recipient.name }}（{{
+            data.next_reservation.recipient.account
+          }}）。 对方确认接收后，结束记录进入验收。
+        </p>
+        <p v-else>当前没有需要交接的接续预约，请完成结束检查。</p>
         <fieldset :disabled="busy">
           <legend>归还情况</legend>
           <label for="handover-ended"
@@ -200,9 +257,13 @@ onUnmounted(() => {
               type="datetime-local"
               step="1"
               required
+              :readonly="!!data.usage.ended_at"
               :min="data.usage.started_at.replace(' ', 'T')"
               :max="shanghaiDateTime(now)"
           /></label>
+          <button v-if="!data.usage.ended_at" type="button" @click="markEnded">
+            先登记实际结束时间
+          </button>
           <p class="muted">
             开始于 {{ data.usage.started_at }}。超出预约时段按实际时间填写。
           </p>
@@ -343,13 +404,34 @@ onUnmounted(() => {
             </div>
           </article>
         </fieldset>
-        <p class="muted">
-          提交后进入待验收。本次填写的检查内容和照片将保存在使用记录中。
-        </p>
         <button class="primary" type="submit" :disabled="busy">
-          {{ busy ? '正在处理…' : '提交结束检查' }}
+          {{
+            busy
+              ? '正在处理…'
+              : data.next_reservation
+                ? '确认交出并发起交接'
+                : '提交结束检查'
+          }}
         </button>
       </form>
+      <div v-if="waitingForReceiver">
+        <p v-if="successorChanged">
+          接续安排已变化。{{
+            data.next_reservation
+              ? `新接收人为 ${data.next_reservation.recipient.name}。`
+              : '当前没有接收人，可将已保存的检查直接提交验收。'
+          }}
+        </p>
+        <button
+          v-if="successorChanged"
+          :disabled="busy"
+          type="button"
+          @click="persist(() => refreshTransfer(reservationId))"
+        >
+          {{ data.next_reservation ? '确认更新交接对象' : '提交已保存的检查' }}
+        </button>
+        <p v-else>请接收人打开自己的接续预约并确认接收。</p>
+      </div>
       <UsageAcceptanceProgress
         v-if="submitted"
         :reservation-id="reservationId"

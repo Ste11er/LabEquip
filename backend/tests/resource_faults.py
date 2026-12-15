@@ -287,7 +287,7 @@ def check_resource_faults(student, psql):
                  cancel_reservation_ids=p['impact']['cancel_reservation_ids'],retain_reservation_ids=p['impact']['retain_reservation_ids'])
     with ThreadPoolExecutor(2) as pool:
         disable=pool.submit(managed,arrival_fault,'verify',payload)
-        arrival=pool.submit(student.request,f'/api/reservations/{today_booking}/usage',dict(participants=[],operators=[dict(equipment_id=device,role='student',id=sid)]))
+        arrival=pool.submit(student.request,f'/api/reservations/{today_booking}/usage',dict(confirmed=True,participants=[],operators=[dict(equipment_id=device,role='student',id=sid)]))
         disabled,started=disable.result(timeout=10),arrival.result(timeout=10)
     assert (disabled[0],started[0]) in [(200,409),(409,201)],(disabled,started)
     if started[0]==201:

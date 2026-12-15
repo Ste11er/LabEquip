@@ -1,6 +1,7 @@
 #include "UsageController.h"
 
 #include <drogon/drogon.h>
+#include <trantor/net/EventLoop.h>
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -46,6 +47,8 @@ void usage(const drogon::orm::DbClientPtr &database,
             !(*body)["operators"].isArray() ||
             (body->isMember("started_at") && !(*body)["started_at"].isString()))
         { error(callback, 400, "请提交到场人员、设备操作者列表及有效的实际开始时间。"); return; }
+        if ((*body)["confirmed"] != Json::Value(true))
+        { error(callback, 400, "请核对设备、预约时段及实际使用信息后确认开始。"); return; }
         data = *body;
     }
     const auto success = [callback](const drogon::orm::Result &rows) {
@@ -73,8 +76,20 @@ void usage(const drogon::orm::DbClientPtr &database,
     else
     {
         database->execSqlAsync(R"SQL(
-            SELECT jsonb_build_object('http_status',200,'usage',usage_record_details(b.id))::TEXT AS result
-            FROM reservations b WHERE b.id=$1 AND
+            SELECT jsonb_build_object('http_status',200,'usage',usage_record_details(b.id),
+                'resources',(SELECT jsonb_agg(jsonb_build_object(
+                    'id',r.id::text,'type',r.type,'code',r.code,'name',r.name,'status',r.status,
+                    'laboratory',jsonb_build_object('id',l.id::text,'code',l.code,'name',l.name,'status',l.status)
+                ) ORDER BY r.type DESC,r.code)
+                FROM (
+                    SELECT l.id,l.code,l.name,l.status,'laboratory' AS type
+                    UNION ALL SELECT e.id,e.code,e.name,e.status,'equipment' FROM equipment e
+                    WHERE e.laboratory_id=l.id AND (b.equipment_id IS NULL OR e.id=b.equipment_id)
+                ) r))::TEXT AS result
+            FROM reservations b
+            LEFT JOIN equipment booked ON booked.id=b.equipment_id
+            JOIN laboratories l ON l.id=COALESCE(b.laboratory_id,booked.laboratory_id)
+            WHERE b.id=$1 AND
                 (($2='student' AND b.student_id=$3) OR ($2='teacher' AND b.local_account_id=$3))
                 AND (($2='student' AND EXISTS(SELECT 1 FROM students WHERE id=$3)) OR
                      ($2='teacher' AND EXISTS(SELECT 1 FROM local_accounts WHERE id=$3 AND role='teacher')))
@@ -85,6 +100,15 @@ void usage(const drogon::orm::DbClientPtr &database,
 
 void registerUsageController(const drogon::orm::DbClientPtr &database)
 {
+    drogon::app().registerBeginningAdvice([database] {
+        drogon::app().getLoop()->runEvery(10.0, [database] {
+            database->execSqlAsync("SELECT notify_overtime_usage()",
+                [](const drogon::orm::Result &) {},
+                [](const drogon::orm::DrogonDbException &error) {
+                    LOG_ERROR << "Unable to record overtime usage notifications: " << error.base().what();
+                });
+        });
+    });
     drogon::app().registerHandler("/api/reservations/{1}/usage",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
             usage(database, request, std::move(callback), id, request->method() == drogon::Post);

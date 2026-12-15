@@ -43,7 +43,7 @@ def check_usage_registration(student, psql):
         return '/api/reservations/' + record['id'] + '/usage'
 
     def payload(record, operator=None):
-        return {'participants': [], 'operators': [dict(operator or person, equipment_id=record['equipment'])]}
+        return {'confirmed': True, 'participants': [], 'operators': [dict(operator or person, equipment_id=record['equipment'])]}
 
     def qualify(record, role='student', user_id=sid):
         column = 'student_id' if role == 'student' else 'local_account_id'
@@ -55,16 +55,25 @@ def check_usage_registration(student, psql):
     assert other.request(path(record), payload(record))[0] == 404
     assert teacher.request(path(record))[0] == 404
     assert student.request('/api/reservations/bad/usage', {})[0] == 400
-    assert student.request('/api/reservations/999999999/usage', {'participants': [], 'operators': []})[0] == 404
+    assert student.request('/api/reservations/999999999/usage', {'confirmed': True, 'participants': [], 'operators': []})[0] == 404
     assert student.request(path(record))[1]['usage'] is None
     assert student.request(path(record), payload(record))[0] == 403
     qualify(record)
+    for flag in (None, False, 'true', 1):
+        unconfirmed=payload(record)
+        if flag is None:
+            del unconfirmed['confirmed']
+        else:
+            unconfirmed['confirmed']=flag
+        status, denied, _ = student.request(path(record), unconfirmed)
+        assert status == 400 and '核对' in denied['message'], denied
+    assert student.request(path(record))[1]['usage'] is None
     for body in [[], {}, {'participants': {}, 'operators': []}, {'participants': [], 'operators': {}},
                  {'participants': [], 'operators': [], 'started_at': 1},
-                 {'participants': [person], 'operators': []},
-                 {'participants': [], 'operators': ['invalid']},
-                 {'participants': [dict(person, id=1)], 'operators': []},
-                 {'participants': [], 'operators': [dict(person, equipment_id=True)]},
+                 {'confirmed': True, 'participants': [person], 'operators': []},
+                 {'confirmed': True, 'participants': [], 'operators': ['invalid']},
+                 {'confirmed': True, 'participants': [dict(person, id=1)], 'operators': []},
+                 {'confirmed': True, 'participants': [], 'operators': [dict(person, equipment_id=True)]},
                  dict(payload(record), started_at='2026-02-30 12:00:00'),
                  dict(payload(record), started_at='invalid')]:
         assert student.request(path(record), body)[0] == 400, body
@@ -88,24 +97,33 @@ def check_usage_registration(student, psql):
     assert other.request(path(record))[0] == 404
     assert student.request('/api/reservations/' + record['id'] + '/cancel', {})[0] == 409
     print('PASS T-015 ownership, typed identity, canonical snapshots, actual time, privacy, duplicate prevention and cancellation protection')
+    print('PASS T-036 valid booking stays unused until explicit confirmation')
 
     room = booking('laboratory')
+    room_scope=student.request(path(room))[1]['resources']
+    assert {r['id'] for r in room_scope if r['type']=='equipment'} == {room['equipment']}
+    assert not [r for r in student.request(f"/api/resources?lab_id={room['lab']}")[1]['resources'] if r['type']=='equipment']
+    room_body = {'confirmed': True, 'participants': [teacher_person], 'operators': [dict(teacher_person, equipment_id=room['equipment'])]}
     qualify(room)
-    room_body = {'participants': [teacher_person], 'operators': [dict(teacher_person, equipment_id=room['equipment'])]}
     assert student.request(path(room), room_body)[0] == 403  # Owner qualification is not transferable.
     assert student.request(path(room), dict(room_body, participants=[]))[0] == 403
     assert student.request(path(room), dict(room_body, participants=[{'role': 'student', 'id': other.request('/me')[1]['user']['id']}]))[0] == 403
-    assert student.request(path(room), {'participants': [], 'operators': [dict(person, equipment_id=record['equipment'])]})[0] == 403
-    sql(f'INSERT INTO equipment_qualifications(category_id,local_account_id) VALUES({category},{tid})')
+    assert student.request(path(room), {'confirmed': True, 'participants': [], 'operators': [dict(person, equipment_id=record['equipment'])]})[0] == 403
+    sql(f"DELETE FROM equipment_qualifications WHERE equipment_id={room['equipment']} AND student_id={sid}")
+    sql(f"INSERT INTO equipment_qualifications(category_id,local_account_id,laboratory_id) VALUES({category},{tid},{room['lab']})")
     status, receipt, _ = student.request(path(room), room_body)
     assert status == 201, receipt
     assert len(receipt['usage']['participants']) == 2
     assert receipt['usage']['operators'][0]['role'] == 'teacher'
     assert receipt['usage']['operators'][0]['id'] == tid
     assert receipt['usage']['operators'][0]['name'] == member['name']
+    outside_scope = booking('laboratory')
+    outside_body = dict(room_body,operators=[dict(teacher_person,equipment_id=outside_scope['equipment'])])
+    assert student.request(path(outside_scope),outside_body)[0] == 403
     plain_room = booking('laboratory')
-    assert student.request(path(plain_room), {'participants': [], 'operators': []})[0] == 201
+    assert student.request(path(plain_room), {'confirmed': True, 'participants': [], 'operators': []})[0] == 201
     teacher_booking = booking(teacher_owner=True, participants=[])
+    sql(f"INSERT INTO equipment_qualifications(category_id,local_account_id,laboratory_id) VALUES({category},{tid},{teacher_booking['lab']})")
     assert teacher.request(path(teacher_booking), payload(teacher_booking, teacher_person))[0] == 201
     print('PASS T-015 room attendance, per-operator device/category qualifications, reserved scope and teacher usage')
 
@@ -126,8 +144,8 @@ def check_usage_registration(student, psql):
             if state == 'teacher_role_changed': sql(f"UPDATE local_accounts SET role='teacher' WHERE id={tid}")
     candidate = booking('laboratory')
     sql(f"DELETE FROM laboratory_admissions WHERE laboratory_id={candidate['lab']} AND local_account_id={tid}")
-    assert student.request(path(candidate), {'participants': [teacher_person], 'operators': []})[0] == 403
-    assert student.request(path(candidate), {'participants': [], 'operators': []})[0] == 201
+    assert student.request(path(candidate), {'confirmed': True, 'participants': [teacher_person], 'operators': []})[0] == 403
+    assert student.request(path(candidate), {'confirmed': True, 'participants': [], 'operators': []})[0] == 201
     print('PASS T-015 cancelled/future/expired bookings, live resource status, attendance permissions and current teacher role')
 
     candidate = booking()

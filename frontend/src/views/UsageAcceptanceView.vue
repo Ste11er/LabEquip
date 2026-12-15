@@ -24,10 +24,12 @@ import { usageStatusLabels } from './usageHandover'
 import EndCheckReceipt from './EndCheckReceipt.vue'
 import ReviewHistory from './ReviewHistory.vue'
 
-const props = defineProps<{ labId: string }>()
+const props = defineProps<{ labId: string; initialReservationId?: string }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const queue = ref<ManagedHandovers | null>(null)
-const status = ref<ReviewStatusFilter>('pending_acceptance')
+const status = ref<ReviewStatusFilter>(
+  props.initialReservationId ? '' : 'pending_acceptance',
+)
 const selectedId = ref('')
 const detail = ref<ReviewDetail | null>(null)
 const attachments = ref<UsageAttachment[]>([])
@@ -175,7 +177,10 @@ function handleIssue(issue: Rectification, action: 'assign' | 'recheck') {
     error.value = cause instanceof Error ? cause.message : '请检查整改信息。'
   }
 }
-onMounted(refresh)
+onMounted(async () => {
+  await refresh()
+  if (props.initialReservationId) await readDetail(props.initialReservationId)
+})
 onUnmounted(() => emit('busy', false))
 </script>
 <template>

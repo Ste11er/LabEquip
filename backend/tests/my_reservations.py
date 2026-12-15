@@ -92,7 +92,7 @@ def check_my_reservations(student, psql):
     assert admin.request('/api/reservations/' + teacher_confirmed)[0] == 403
     empty_teacher = type(student)()
     empty_teacher.request('/local/login', {'account':'long-password','password':'Long-'+'x'*80+'-end'})
-    assert listing(empty_teacher) == dict(timezone='Asia/Shanghai',reservations=[],notifications=[])
+    assert listing(empty_teacher) == dict(timezone='Asia/Shanghai',reservations=[],notifications=[],overtime_notifications=[])
     old_cookie = '; '.join(f'{c.name}={c.value}' for c in other.cookies)
     other.request('/logout',{})
     assert type(student)().request('/api/reservations/me',cookie=old_cookie)[0] == 401

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import {
-  registerUsage,
-  reservationUsage,
-  searchResources,
-} from '../api/resources'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { registerUsage, reservationUsage } from '../api/resources'
 import type { AuthenticatedUser } from '../types/auth'
-import type { MyReservation, Resource } from '../types/resources'
-import type { UsagePerson, UsageRecord } from '../types/usage'
+import type { MyReservation } from '../types/resources'
+import type {
+  UsageInput,
+  UsagePerson,
+  UsageRecord,
+  UsageResource,
+} from '../types/usage'
 import {
   personKey,
   shanghaiDateTime,
@@ -17,7 +18,7 @@ import {
 import type { OperatorChoice } from './usageRegistration'
 import UsageHandover from './UsageHandover.vue'
 import UsageFaults from './UsageFaults.vue'
-import { usageStatusLabels } from './usageHandover'
+import { usageStatusLabel } from './usageHandover'
 
 const props = defineProps<{
   reservation: MyReservation
@@ -30,7 +31,9 @@ const loadError = ref('')
 const submitError = ref('')
 const notice = ref('')
 const record = ref<UsageRecord | null>(null)
-const resources = ref<Resource[]>([])
+const resources = ref<UsageResource[]>([])
+const startDialog = ref<HTMLDialogElement | null>(null)
+const pendingStart = ref<UsageInput | null>(null)
 const present = ref<string[]>([])
 const operatorRows = ref<OperatorChoice[]>([])
 const startedAt = ref(shanghaiDateTime())
@@ -78,12 +81,10 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    record.value = await reservationUsage(props.reservation.id)
+    const context = await reservationUsage(props.reservation.id)
+    record.value = context.usage
+    resources.value = context.resources
     if (!record.value) {
-      resources.value = await searchResources({
-        laboratoryId: props.reservation.resource.laboratory.id,
-        name: '',
-      })
       if (props.reservation.resource.type === 'equipment') {
         operatorRows.value = [
           {
@@ -104,13 +105,12 @@ async function load() {
   }
 }
 
-async function submit() {
+async function previewStart() {
   if (submitting.value || blocked.value || record.value) return
   submitError.value = ''
   notice.value = ''
-  let input
   try {
-    input = usageInput(
+    pendingStart.value = usageInput(
       props.reservation,
       startedAt.value,
       attendees.value,
@@ -122,10 +122,22 @@ async function submit() {
       error instanceof Error ? error.message : '请检查登记信息。'
     return
   }
+  await nextTick()
+  startDialog.value?.showModal()
+}
+
+async function confirmStart() {
+  if (!pendingStart.value || submitting.value) return
+  const input = pendingStart.value
+  startDialog.value?.close()
+  if (blocked.value || record.value) return
   submitting.value = true
   emit('busy', true)
   try {
-    const receipt = await registerUsage(props.reservation.id, input)
+    const receipt = await registerUsage(props.reservation.id, {
+      ...input,
+      confirmed: true,
+    })
     record.value = receipt.usage
     notice.value = receipt.message
     emit('registered')
@@ -135,7 +147,9 @@ async function submit() {
         ? error.message
         : '登记失败，请读取登记记录确认结果。'
     try {
-      record.value = await reservationUsage(props.reservation.id)
+      const context = await reservationUsage(props.reservation.id)
+      record.value = context.usage
+      resources.value = context.resources
       if (record.value) {
         submitError.value = ''
         notice.value = '已读取到这项预约的使用登记，请核对记录。'
@@ -164,6 +178,64 @@ onUnmounted(() => {
 
 <template>
   <section class="usage-registration" aria-labelledby="usage-heading">
+    <dialog
+      ref="startDialog"
+      class="cancel-dialog"
+      aria-labelledby="usage-confirm-title"
+      @close="pendingStart = null"
+    >
+      <template v-if="pendingStart">
+        <h4 id="usage-confirm-title">确认开始使用</h4>
+        <p>
+          <strong
+            >{{ reservation.resource.name }} ·
+            {{ reservation.resource.code }}</strong
+          >
+        </p>
+        <p>
+          预约时段：{{ reservation.date }} {{ reservation.start_time }}—{{
+            reservation.end_time
+          }}（北京时间）
+        </p>
+        <p>实际开始：{{ pendingStart.started_at }}</p>
+        <p>
+          到场人员：{{
+            attendees
+              .map((person) => person.name + '（' + person.account + '）')
+              .join('、')
+          }}
+        </p>
+        <ul v-if="pendingStart.operators.length">
+          <li
+            v-for="operator in pendingStart.operators"
+            :key="`${operator.equipment_id}:${personKey(operator)}`"
+          >
+            {{
+              equipment.find((device) => device.id === operator.equipment_id)
+                ?.name
+            }}
+            ·
+            {{
+              equipment.find((device) => device.id === operator.equipment_id)
+                ?.code
+            }}
+            ·
+            {{
+              attendees.find(
+                (person) => personKey(person) === personKey(operator),
+              )?.name
+            }}
+          </li>
+        </ul>
+        <p v-else>本次仅登记到场。</p>
+        <form method="dialog">
+          <button type="submit" autofocus>返回修改</button>
+          <button type="button" class="primary" @click="confirmStart">
+            确认并登记
+          </button>
+        </form>
+      </template>
+    </dialog>
     <header>
       <div>
         <h4 id="usage-heading">到场与开始使用</h4>
@@ -181,7 +253,7 @@ onUnmounted(() => {
         <p class="success">
           <strong>已登记开始使用 · 记录 #{{ record.id }}</strong>
         </p>
-        <p>使用状态：{{ usageStatusLabels[record.status] }}</p>
+        <p>使用状态：{{ usageStatusLabel(record) }}</p>
         <dl>
           <div>
             <dt>实际开始</dt>
@@ -226,13 +298,14 @@ onUnmounted(() => {
         :key="reservation.id"
         :reservation="reservation"
         :usage="record"
+        :resources="resources"
         :user="user"
         @busy="emit('busy', $event)"
       />
     </template>
     <template v-else-if="!loading && !loadError">
       <p v-if="blocked" class="usage-blocked" role="status">{{ blocked }}</p>
-      <form v-else class="usage-form" @submit.prevent="submit">
+      <form v-else class="usage-form" @submit.prevent="previewStart">
         <fieldset :disabled="submitting">
           <legend>实际到场信息</legend>
           <label for="usage-started-at"
@@ -346,7 +419,7 @@ onUnmounted(() => {
           </div>
           <p v-if="submitError" class="error" role="alert">{{ submitError }}</p>
           <button class="primary" type="submit" :disabled="submitting">
-            {{ submitting ? '正在登记…' : '确认到场并开始使用' }}
+            {{ submitting ? '正在登记…' : '核对开始使用信息' }}
           </button>
         </fieldset>
       </form>

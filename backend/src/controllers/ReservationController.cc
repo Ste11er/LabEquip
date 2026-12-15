@@ -56,8 +56,7 @@ void managedReservations(const drogon::orm::DbClientPtr &database,
     { error(callback, 400, "实验室、设备、日期或状态筛选无效。"); return; }
     database->execSqlAsync(R"SQL(
         WITH management_scope AS (
-            SELECT EXISTS(SELECT 1 FROM administrator_labs m JOIN local_accounts a ON a.id=m.account_id
-                WHERE a.id=$1 AND a.role='administrator' AND m.lab_id=$2) AS allowed
+            SELECT can_manage_lab($1,$2) AS allowed
         )
         SELECT allowed, COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
@@ -130,9 +129,16 @@ void myReservations(const drogon::orm::DbClientPtr &database,
                l.code AS laboratory_code, l.name AS laboratory_name, l.location,
                (b.booking_date+b.start_minute*interval '1 minute')
                    AT TIME ZONE 'Asia/Shanghai' > clock_timestamp() AS future,
-               EXISTS(SELECT 1 FROM usage_records u WHERE u.reservation_id=b.id) AS has_usage
+               u.id IS NOT NULL AS has_usage, u.ended_at IS NOT NULL AS usage_ended,
+               EXISTS(SELECT 1 FROM usage_records outgoing
+                      WHERE outgoing.handover_to=b.id AND outgoing.status='in_progress'
+                        AND next_usage_reservation(outgoing.reservation_id)->>'reservation_id'=b.id::TEXT
+                        AND next_usage_reservation(outgoing.reservation_id)->>'starts_at'=outgoing.handover->>'starts_at') AS handover_pending,
+               to_char(u.overtime_notified_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') AS overtime_notified_at,
+               to_char(b.booking_date+b.end_minute*interval '1 minute','YYYY-MM-DD HH24:MI:SS') AS scheduled_end
         FROM reservations b LEFT JOIN equipment e ON e.id=b.equipment_id
         JOIN laboratories l ON l.id=COALESCE(b.laboratory_id,e.laboratory_id)
+        LEFT JOIN usage_records u ON u.reservation_id=b.id
         WHERE (($1='student' AND b.student_id=$2) OR ($1='teacher' AND b.local_account_id=$2))
               AND ($3='' OR b.id::text=$3)
         ORDER BY b.booking_date DESC, b.start_minute DESC, b.id DESC
@@ -144,6 +150,7 @@ void myReservations(const drogon::orm::DbClientPtr &database,
             }
             Json::Value reservations(Json::arrayValue);
             Json::Value notifications(Json::arrayValue);
+            Json::Value overtime(Json::arrayValue);
             for (const auto &row : rows)
             {
                 Json::Value item;
@@ -160,6 +167,7 @@ void myReservations(const drogon::orm::DbClientPtr &database,
                 item["status"] = row["status"].as<std::string>();
                 const auto future = row["future"].as<bool>();
                 const auto used = row["has_usage"].as<bool>();
+                item["handover_pending"] = item["status"] == "confirmed" && row["handover_pending"].as<bool>();
                 item["can_cancel"] = item["status"] == "confirmed" && future && !used;
                 if (item["status"] == "cancelled") item["cancellation_block_reason"] = "预约已取消";
                 else if (!future) item["cancellation_block_reason"] = "已到预约开始时间，不能取消";
@@ -174,6 +182,16 @@ void myReservations(const drogon::orm::DbClientPtr &database,
                 resource["laboratory"]["id"] = row["laboratory_id"].as<std::string>();
                 resource["laboratory"]["code"] = row["laboratory_code"].as<std::string>();
                 resource["laboratory"]["name"] = row["laboratory_name"].as<std::string>();
+                if (!row["overtime_notified_at"].isNull())
+                {
+                    Json::Value notification;
+                    notification["reservation_id"] = item["id"];
+                    notification["resource_name"] = resource["name"];
+                    notification["scheduled_end"] = row["scheduled_end"].as<std::string>();
+                    notification["notified_at"] = row["overtime_notified_at"].as<std::string>();
+                    notification["usage_ended"] = row["usage_ended"].as<bool>();
+                    overtime.append(notification);
+                }
                 item["cancellation"] = Json::Value();
                 if (item["status"] == "cancelled")
                 {
@@ -206,6 +224,7 @@ void myReservations(const drogon::orm::DbClientPtr &database,
             {
                 body["reservations"] = reservations;
                 body["notifications"] = notifications;
+                body["overtime_notifications"] = overtime;
             }
             else body["reservation"] = reservations[0];
             respond(callback, 200, body);

@@ -158,13 +158,17 @@ test('usage requests send session credentials and load the saved receipt without
   const calls: [unknown, RequestInit | undefined][] = []
   globalThis.fetch = async (url, init) => {
     calls.push([url, init])
-    return Response.json({ usage: null })
+    return Response.json({ usage: null, resources: [device] })
   }
-  assert.equal(await reservationUsage('42'), null)
+  assert.deepEqual(await reservationUsage('42'), {
+    usage: null,
+    resources: [device],
+  })
   const input = {
     started_at: '2030-06-01 09:05:00',
     participants: [],
     operators: [],
+    confirmed: true as const,
   }
   await registerUsage('42', input)
   assert.equal(calls[0][0], '/api/reservations/42/usage')
@@ -182,6 +186,7 @@ test('usage exposes permission and reservation errors and does not retry uncerta
     started_at: '2030-06-01 09:05:00',
     participants: [],
     operators: [],
+    confirmed: true as const,
   }
   for (const status of [400, 401, 403, 404, 409, 503]) {
     globalThis.fetch = async () =>

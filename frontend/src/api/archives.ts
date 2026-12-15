@@ -72,7 +72,7 @@ export function loadConditions(
 }
 export function saveConditions(
   labId: string,
-  action: 'opening' | 'permission' | 'category' | 'requirement',
+  action: 'opening' | 'permission' | 'category' | 'requirement' | 'student',
   body: object,
 ): Promise<{ message: string; cancelled_reservation_ids: string[] }> {
   return request(labId, action, body, 'conditions')

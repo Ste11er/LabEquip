@@ -1,5 +1,10 @@
-import type { MyReservation, Resource } from '../types/resources'
-import type { UsageInput, UsagePerson, UsagePersonInput } from '../types/usage'
+import type { MyReservation } from '../types/resources'
+import type {
+  UsageInput,
+  UsagePerson,
+  UsagePersonInput,
+  UsageResource,
+} from '../types/usage'
 
 const formatter = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai',
@@ -22,7 +27,7 @@ export function personKey(person: UsagePersonInput): string {
 
 export function usageBlockReason(
   reservation: MyReservation,
-  resources: Resource[],
+  resources: UsageResource[],
   now = Date.now(),
 ): string {
   if (reservation.status === 'cancelled') return '预约已取消，无法登记使用。'
@@ -61,7 +66,7 @@ export function usageInput(
   startedAt: string,
   attendees: UsagePerson[],
   operators: OperatorChoice[],
-  equipment: Resource[],
+  equipment: UsageResource[],
   now = Date.now(),
 ): UsageInput {
   const normalized = startedAt.length === 16 ? `${startedAt}:00` : startedAt

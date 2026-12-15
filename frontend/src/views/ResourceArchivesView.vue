@@ -15,10 +15,10 @@ import ResourceHistoryView from './ResourceHistoryView.vue'
 import ReservationScheduleView from './ReservationScheduleView.vue'
 import UsageChecklistView from './UsageChecklistView.vue'
 import UsageAcceptanceView from './UsageAcceptanceView.vue'
+import EquipmentChecksView from './EquipmentChecksView.vue'
 
 const props = defineProps<{
   laboratories: ManagedLab[]
-  accountId: string
   user: AuthenticatedUser
 }>()
 const emit = defineEmits<{ updated: [] }>()
@@ -30,11 +30,17 @@ const tab = ref<
   | 'conditions'
   | 'schedule'
   | 'checklist'
+  | 'equipment-checks'
   | 'acceptance'
   | 'faults'
   | 'history'
   | 'operating-history'
 >('laboratory')
+const initialReview = ref('')
+function openEquipmentReview(id: string) {
+  initialReview.value = id
+  tab.value = 'acceptance'
+}
 const workspaceBusy = ref(false)
 const busy = ref(false)
 const errorMessage = ref('')
@@ -89,6 +95,7 @@ async function refresh() {
 }
 function switchLab() {
   notice.value = ''
+  initialReview.value = ''
   Object.assign(equipmentForm, blankEquipment())
   void refresh()
 }
@@ -123,11 +130,6 @@ async function save(action: 'laboratory' | 'equipment' | 'managers') {
     notice.value = result.message
     saved = true
     if (action === 'equipment') Object.assign(equipmentForm, blankEquipment())
-    if (action === 'managers' && !managers.value.includes(props.accountId)) {
-      data.value = null
-      labId.value = ''
-      notice.value = '管理员关系已保存，当前账号已退出本实验室管理范围。'
-    }
     emit('updated')
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '保存失败。'
@@ -206,9 +208,16 @@ onMounted(() => {
           结束检查项
         </button>
         <button
+          :aria-pressed="tab === 'equipment-checks'"
+          :disabled="busy || workspaceBusy"
+          @click="tab = 'equipment-checks'"
+        >
+          设备状态与检查
+        </button>
+        <button
           :aria-pressed="tab === 'acceptance'"
           :disabled="busy || workspaceBusy"
-          @click="tab = 'acceptance'"
+          @click="openEquipmentReview('')"
         >
           验收与整改
         </button>
@@ -247,9 +256,13 @@ onMounted(() => {
             <button class="primary" type="submit">保存实验室档案</button>
           </fieldset>
         </form>
-        <form class="archive-form" @submit.prevent="save('managers')">
+        <form
+          v-if="data.can_assign_managers"
+          class="archive-form"
+          @submit.prevent="save('managers')"
+        >
           <fieldset :disabled="busy || workspaceBusy">
-            <legend>管理人员</legend>
+            <legend>实验室管理授权</legend>
             <label
               v-for="person in data.administrator_options"
               :key="person.id"
@@ -258,7 +271,9 @@ onMounted(() => {
                 person.name
               }}（{{ person.account }}）</label
             >
-            <p>移除自己的管理权限后，将无法继续维护本实验室。</p>
+            <p v-if="!data.administrator_options.length">
+              暂无可分配的实验室管理员。
+            </p>
             <button type="submit">保存管理员关系</button>
           </fieldset>
         </form>
@@ -366,7 +381,14 @@ onMounted(() => {
         v-else-if="tab === 'acceptance'"
         :key="labId"
         :lab-id="labId"
+        :initial-reservation-id="initialReview"
         @busy="workspaceBusy = $event"
+      />
+      <EquipmentChecksView
+        v-else-if="tab === 'equipment-checks'"
+        :key="labId"
+        :lab-id="labId"
+        @review="openEquipmentReview"
       />
       <FaultsView
         v-else-if="tab === 'faults'"

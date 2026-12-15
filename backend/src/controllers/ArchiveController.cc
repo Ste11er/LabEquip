@@ -87,7 +87,8 @@ void archiveRequest(const drogon::orm::DbClientPtr &database,
              !validDate(body["purchased_on"].asString()) || !validDate(body["accepted_on"].asString())))
         { fail(400, "购入和验收日期请使用有效的 YYYY-MM-DD 日期。"); return; }
         if ((!conditions && operation != "laboratory" && operation != "equipment" && operation != "managers") ||
-            (conditions && operation != "opening" && operation != "permission" && operation != "category" && operation != "requirement"))
+            (conditions && operation != "opening" && operation != "permission" && operation != "category" &&
+                           operation != "requirement" && operation != "student"))
         { fail(400, "未知档案操作。"); return; }
     }
     Json::StreamWriterBuilder writer; writer["indentation"] = "";

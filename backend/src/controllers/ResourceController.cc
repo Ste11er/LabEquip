@@ -64,8 +64,11 @@ void registerResourceController(const drogon::orm::DbClientPtr &database)
     drogon::app().registerHandler("/api/labs",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback) {
             if (!loggedIn(request, callback)) return;
+            const auto user = request->session()->get<Json::Value>("user");
+            const auto student = user["role"] == "student" ? user["id"].asString() : "";
             database->execSqlAsync(
-                "SELECT id, code, name FROM laboratories ORDER BY code",
+                "SELECT id, code, name FROM laboratories WHERE ($1='' OR id IN "
+                "(SELECT lab_id FROM student_bookable_resources(NULLIF($1,'')::bigint))) ORDER BY code",
                 [callback](const drogon::orm::Result &rows) {
                     Json::Value body;
                     body["laboratories"] = Json::Value(Json::arrayValue);
@@ -81,12 +84,14 @@ void registerResourceController(const drogon::orm::DbClientPtr &database)
                 },
                 [callback](const drogon::orm::DrogonDbException &) {
                     error(callback, 503, "实验室列表暂不可用，请稍后重试。");
-                });
+                }, student);
         }, {drogon::Get});
 
     drogon::app().registerHandler("/api/resources",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback) {
             if (!loggedIn(request, callback)) return;
+            const auto user = request->session()->get<Json::Value>("user");
+            const auto student = user["role"] == "student" ? user["id"].asString() : "";
             const auto laboratoryId = request->getParameter("lab_id");
             if (!laboratoryId.empty() && (laboratoryId.size() > 18 ||
                 !std::all_of(laboratoryId.begin(), laboratoryId.end(),
@@ -110,6 +115,8 @@ void registerResourceController(const drogon::orm::DbClientPtr &database)
                 "JOIN laboratories l ON l.id=e.laboratory_id) "
                 "SELECT * FROM resources WHERE ($1='' OR laboratory_id::text=$1) "
                 "AND strpos(lower(name), lower($2)) > 0 "
+                "AND ($3='' OR (type,id) IN "
+                "(SELECT resource_type,resource_id FROM student_bookable_resources(NULLIF($3,'')::bigint))) "
                 "ORDER BY laboratory_code, CASE WHEN type='laboratory' THEN 0 ELSE 1 END, code",
                 [callback](const drogon::orm::Result &rows) {
                     Json::Value body;
@@ -129,7 +136,7 @@ void registerResourceController(const drogon::orm::DbClientPtr &database)
                 },
                 [callback](const drogon::orm::DrogonDbException &) {
                     error(callback, 503, "资源查询暂不可用，请稍后重试。");
-                }, laboratoryId, name);
+                }, laboratoryId, name, student);
         }, {drogon::Get});
 }
 }

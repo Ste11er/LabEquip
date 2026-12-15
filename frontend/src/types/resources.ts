@@ -59,6 +59,7 @@ export interface MyReservation {
   end_time: string
   status: 'confirmed' | 'cancelled'
   can_cancel: boolean
+  handover_pending?: boolean
   cancellation_block_reason: string
   resource: {
     type: 'laboratory' | 'equipment'
@@ -89,6 +90,13 @@ export interface MyReservationsResult {
   timezone: 'Asia/Shanghai'
   reservations: MyReservation[]
   notifications: CancellationNotification[]
+  overtime_notifications: {
+    reservation_id: string
+    resource_name: string
+    scheduled_end: string
+    notified_at: string
+    usage_ended: boolean
+  }[]
 }
 export interface CancellationResult {
   message: string

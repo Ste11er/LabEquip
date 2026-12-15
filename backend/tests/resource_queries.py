@@ -24,11 +24,13 @@ def check_resources(browser, student_browser, psql):
         "('QUERY-E5','Scope 50%_O''Brien','QUERY-A','校准','active')"
         ") AS v(code,name,lab_code,purpose,status) JOIN laboratories l ON l.code=v.lab_code")
     status, payload, headers = student_browser.request('/api/labs')
-    assert status == 200 and len(payload['laboratories']) == 5, payload
+    assert status == 200 and payload['laboratories'] == [], payload
     assert headers['Cache-Control'] == 'no-store'
-    labs = {lab['code']: lab['id'] for lab in payload['laboratories']}
+    teacher = type(browser)()
+    assert teacher.request('/local/login', {'account': 'teacher-a', 'password': 'Teacher-päss-42'})[0] == 200
+    labs = {lab['code']: lab['id'] for lab in teacher.request('/api/labs')[1]['laboratories']}
 
-    def search(client=student_browser, **filters):
+    def search(client=teacher, **filters):
         status, payload, headers = client.request('/api/resources?' + urlencode(filters))
         assert status == 200, payload
         assert headers['Cache-Control'] == 'no-store'
@@ -63,13 +65,29 @@ def check_resources(browser, student_browser, psql):
     for lab_id in ['abc', '-1', '1 OR 1=1', '9' * 19]:
         assert student_browser.request('/api/resources?' + urlencode({'lab_id': lab_id}))[0] == 400
     print('PASS PB-03 cross-lab room/equipment search, combined filters, literal names, metadata, empty results and operating states')
+    sid = student_browser.request('/me')[1]['user']['id']
+    qualified = sql("SELECT id FROM equipment WHERE code='QUERY-E2'")
+    sql("INSERT INTO equipment_categories(code,name) VALUES('QUERY-CAT','查询测试类别')")
+    category = sql("SELECT id FROM equipment_categories WHERE code='QUERY-CAT'")
+    sql(f"UPDATE equipment SET category_id={category},qualification_requirement='须培训' WHERE id={qualified}")
+    sql(f"INSERT INTO equipment_qualifications(category_id,student_id,laboratory_id) VALUES({category},{sid},{labs['QUERY-B']})")
+    assert search(student_browser, name='示波器') == []
+    sql(f"INSERT INTO laboratory_admissions(laboratory_id,student_id) VALUES "
+        f"({labs['QUERY-A']},{sid}),({labs['QUERY-B']},{sid}),({labs['QUERY-C']},{sid})")
+    assert {row['code'] for row in search(student_browser)} == {'QUERY-A','QUERY-E1','QUERY-E2','QUERY-E5'}
+    assert [row['code'] for row in search(student_browser,lab_id=labs['QUERY-B'],name='示波器')] == ['QUERY-E2']
+    assert {row['code'] for row in student_browser.request('/api/labs')[1]['laboratories']} == {'QUERY-A','QUERY-B'}
+    sql(f"DELETE FROM equipment_qualifications WHERE category_id={category} AND student_id={sid}")
+    assert search(student_browser,lab_id=labs['QUERY-B']) == []
+    assert {row['code'] for row in student_browser.request('/api/labs')[1]['laboratories']} == {'QUERY-A'}
+    sql(f"INSERT INTO equipment_qualifications(equipment_id,student_id) VALUES({qualified},{sid})")
+    assert [row['code'] for row in search(student_browser,lab_id=labs['QUERY-B'],name='示波器')] == ['QUERY-E2']
+    print('PASS T-035 student resource and lab filters enforce live admission, device/category qualifications and operating state')
 
     anonymous = type(browser)()
     assert anonymous.request('/api/labs')[0] == 401
     assert anonymous.request('/api/resources')[0] == 401
-    teacher = type(browser)()
-    assert teacher.request('/local/login', {'account': 'teacher-a', 'password': 'Teacher-päss-42'})[0] == 200
-    assert search(teacher) == all_resources
+    assert {r['code'] for r in search(teacher)} == {r['code'] for r in all_resources}
     assert teacher.request('/api/admin/labs')[0] == 403
     admin = type(browser)()
     assert admin.request('/local/login', {'account': 'admin-none', 'password': 'Admin-pass-44'})[0] == 200

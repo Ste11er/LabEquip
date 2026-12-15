@@ -1,6 +1,9 @@
 import type {
   HandoverInput,
   HandoverOverview,
+  EquipmentCheckOverview,
+  IncomingHandover,
+  NextUsageReservation,
   PhotoInput,
   UsageAttachment,
   UsageChecklist,
@@ -73,10 +76,46 @@ export function loadHandover(id: string): Promise<HandoverOverview> {
 export function submitHandover(
   id: string,
   input: HandoverInput,
-): Promise<{ message: string; usage: UsageRecord }> {
+): Promise<{
+  message: string
+  usage: UsageRecord
+  next_reservation: NextUsageReservation | null
+}> {
   return handoverRequest(
     `/reservations/${encodeURIComponent(id)}/handover`,
     input,
+  )
+}
+export function recordUsageEnd(id: string, endedAt: string) {
+  return handoverRequest<{
+    message: string
+    usage: UsageRecord
+    next_reservation: NextUsageReservation | null
+  }>(`/reservations/${encodeURIComponent(id)}/handover/end`, {
+    ended_at: endedAt,
+  })
+}
+export function refreshTransfer(id: string) {
+  return handoverRequest<{
+    message: string
+    usage: UsageRecord
+    next_reservation: NextUsageReservation | null
+  }>(`/reservations/${encodeURIComponent(id)}/handover/refresh-transfer`, {})
+}
+export function loadIncomingHandovers(id: string) {
+  return handoverRequest<{ incoming: IncomingHandover[] }>(
+    `/reservations/${encodeURIComponent(id)}/handover/incoming`,
+  )
+}
+export function confirmIncomingHandover(id: string, sourceId: string) {
+  return handoverRequest<{ message: string }>(
+    `/reservations/${encodeURIComponent(id)}/handover/incoming`,
+    { source_reservation_id: sourceId },
+  )
+}
+export function loadEquipmentChecks(labId: string) {
+  return handoverRequest<{ equipment: EquipmentCheckOverview[] }>(
+    `/admin/labs/${encodeURIComponent(labId)}/equipment-checks`,
   )
 }
 export async function uploadUsagePhoto(

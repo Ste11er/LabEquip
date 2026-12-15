@@ -95,6 +95,7 @@ def run():
                     ('admin-a', '管理员甲', 'administrator', 'Admin-pass-42', ['LAB-A']),
                     ('admin-b', '管理员乙', 'administrator', 'Admin-pass-43', ['LAB-B']),
                     ('admin-none', '未分配管理员', 'administrator', 'Admin-pass-44', []),
+                    ('platform-a', '平台管理员', 'platform_administrator', 'Platform-pass-42', []),
                     ('long-password', '长密码教师', 'teacher', 'Long-' + 'x' * 80 + '-end', []),
                 ]:
                     subprocess.run(psql, input=provision_sql(account,name,role,password,labs), text=True,

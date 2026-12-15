@@ -24,8 +24,8 @@ def check_conditions(student, psql):
         status,body,_=admin.request(path); assert status==200,body; return body
     def openings(device='',windows=None,day=tomorrow):
         return save('opening',dict(equipment_id=device,date=day,windows=windows if windows is not None else [dict(start_minute=540,end_minute=1020)]))
-    def permission(person_id=sid,role='student',kind='admission',device='',category='',grant=True):
-        return save('permission',dict(person={'role':role,'id':person_id},type=kind,equipment_id=device,category_id=category,grant=grant))
+    def permission(person_id=sid,role='student',kind='admission',device='',category='',grant=True,client=admin):
+        return save('permission',dict(person={'role':role,'id':person_id},type=kind,equipment_id=device,category_id=category,grant=grant),client)
     def book(device=1,start=600,end=630,client=student): return client.request('/api/reservations/equipment',dict(equipment_id=devices[device],date=tomorrow,start_minute=start,end_minute=end))
     assert type(student)().request(path)[0]==401
     assert student.request(path)[0]==403 and teacher.request(path)[0]==403
@@ -73,14 +73,30 @@ def check_conditions(student, psql):
     response=permission(kind='qualification',category=cat,grant=False); assert response[0]==200,response
     assert sql(f'SELECT status FROM reservations WHERE id={third}')=='confirmed' # A specific grant still qualifies.
     assert permission(kind='qualification',category=cat)[0]==200
-    sql(f"UPDATE equipment SET category_id={cat} WHERE id={devices[4]}")
-    assert permission(kind='qualification',category=cat,grant=False)[0]==403
-    assert any(p['category_id']==cat and p['person_id']==sid for p in read()['permissions'])
-    sql(f"INSERT INTO administrator_labs VALUES({aid},{other}); INSERT INTO laboratory_admissions(laboratory_id,student_id) VALUES({other},{sid}); INSERT INTO laboratory_openings VALUES({other},'{tomorrow}',540,1020); INSERT INTO equipment_openings VALUES({devices[4]},'{tomorrow}',540,1020)")
+    platform=type(student)()
+    assert platform.request('/local/login',{'account':'platform-a','password':'Platform-pass-42'})[0]==200
+    assert platform.request(f'/api/admin/labs/{other}/conditions/category',{'equipment_id':devices[4],'category_id':cat})[0]==200
+    sql(f"INSERT INTO laboratory_admissions(laboratory_id,student_id) VALUES({other},{sid}); INSERT INTO laboratory_openings VALUES({other},'{tomorrow}',540,1020); INSERT INTO equipment_openings VALUES({devices[4]},'{tomorrow}',540,1020)")
+    assert [(s['laboratory_id'],s['device_count']) for s in read()['category_scopes'] if s['category_id']==cat]==[(lab,2)]
+    assert permission(kind='qualification',category=cat)[0]==200
+    assert book(4,start=720,end=750)[0]==403
+    assert devices[4] not in {r['id'] for r in student.request(f'/api/resources?lab_id={other}')[1]['resources'] if r['type']=='equipment'}
+    assert permission(kind='qualification',category=cat,client=platform)[0]==200
     status,body,_=book(4,start=720,end=750); assert status==201; foreign=body['reservation']['id']
+    status,body,_=book(2,start=780,end=810); assert status==201; local=body['reservation']['id']
+    response=permission(kind='qualification',category=cat,grant=False)
+    assert response[0]==200 and response[1]['cancelled_reservation_ids']==[local],response
+    assert sql(f'SELECT status FROM reservations WHERE id={foreign}')=='confirmed'
+    assert sql(f'SELECT status FROM reservations WHERE id={third}')=='confirmed'
+    sql(f"INSERT INTO administrator_labs VALUES({aid},{other})")
+    # One grant now covers both managed laboratories, including coverage after repeated grants.
+    for _ in range(2):
+        assert permission(kind='qualification',category=cat)[0]==200
+    assert {p['laboratory_id'] for p in read()['permissions'] if p['category_id']==cat and p['person_id']==sid}=={lab,other}
+    assert sql(f"SELECT count(*) FROM equipment_qualifications WHERE category_id={cat} AND student_id={sid}")=='2'
     response=permission(kind='qualification',category=cat,grant=False); assert response[0]==200,response
     assert foreign in response[1]['cancelled_reservation_ids']
-    print('PASS PB-03 device classification, category grants, alternative qualifications and multi-lab authorization/cancellation')
+    print('PASS T-040 scoped category grants and revocations, partial and multi-lab coverage, student search and single-device fallback')
     # A participant losing admission invalidates a future room reservation, but not another owner's device booking.
     sql("INSERT INTO students(campus_id,name) VALUES ('conditions-participant','参与学生')")
     participant=sql("SELECT id FROM students WHERE campus_id='conditions-participant'")

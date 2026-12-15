@@ -32,8 +32,8 @@ void handoverRequest(const drogon::orm::DbClientPtr &database,
 {
     const auto user = request->session()->get<Json::Value>("user");
     if (user.isNull()) { fail(callback, 401, "请先登录。"); return; }
-    if (configuration && user["role"] != "administrator")
-    { fail(callback, 403, "仅管理员可以维护检查项。"); return; }
+    if ((configuration || operation == "equipment-checks") && user["role"] != "administrator")
+    { fail(callback, 403, "仅管理员可以访问实验室检查。"); return; }
     if (id.empty() || id.size() > 18 ||
         !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); }))
     { fail(callback, 400, "记录编号无效。"); return; }
@@ -71,7 +71,23 @@ void handoverRequest(const drogon::orm::DbClientPtr &database,
     };
     Json::StreamWriterBuilder writer;
     writer["indentation"] = "";
-    if (configuration)
+    if (operation == "equipment-checks")
+        database->execSqlAsync("SELECT equipment_check_overview($1,$2)::text AS result",
+            success, failure, user["id"].asString(), id);
+    else if (operation == "incoming")
+    {
+        std::string source;
+        if (request->method() == drogon::Post)
+        {
+            if (body["source_reservation_id"].isString()) source = body["source_reservation_id"].asString();
+            if (source.empty() || source.size() > 18 ||
+                !std::all_of(source.begin(), source.end(), [](unsigned char c) { return std::isdigit(c); }))
+            { fail(callback, 400, "交接预约编号无效。"); return; }
+        }
+        database->execSqlAsync("SELECT receive_usage_handover($1,$2,$3,NULLIF($4,'')::bigint)::text AS result",
+            success, failure, id, user["role"].asString(), user["id"].asString(), source);
+    }
+    else if (configuration)
         database->execSqlAsync("SELECT configure_usage_checklist($1,$2,$3,$4::jsonb)::text AS result",
             success, failure, user["id"].asString(), id, request->method() == drogon::Post,
             Json::writeString(writer, body));
@@ -83,8 +99,7 @@ void handoverRequest(const drogon::orm::DbClientPtr &database,
             WHERE a.id=$1 AND (
                 ($2='student' AND b.student_id=$3 AND EXISTS(SELECT 1 FROM students WHERE id=$3)) OR
                 ($2='teacher' AND b.local_account_id=$3 AND EXISTS(SELECT 1 FROM local_accounts WHERE id=$3 AND role='teacher')) OR
-                ($2='administrator' AND EXISTS(SELECT 1 FROM local_accounts l JOIN administrator_labs m ON m.account_id=l.id
-                    WHERE l.id=$3 AND l.role='administrator' AND m.lab_id=COALESCE(b.laboratory_id,e.laboratory_id))))
+                ($2='administrator' AND can_manage_lab($3,COALESCE(b.laboratory_id,e.laboratory_id))))
         )SQL", success, failure, id, user["role"].asString(), user["id"].asString());
     else
         database->execSqlAsync("SELECT usage_handover($1,$2,$3,$4,$5::jsonb)::text AS result",
@@ -95,6 +110,10 @@ void handoverRequest(const drogon::orm::DbClientPtr &database,
 
 void registerHandoverController(const drogon::orm::DbClientPtr &database)
 {
+    drogon::app().registerHandler("/api/admin/labs/{1}/equipment-checks",
+        [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
+            handoverRequest(database, request, std::move(callback), id, "equipment-checks");
+        }, {drogon::Get});
     drogon::app().registerHandler("/api/admin/labs/{1}/usage-checklist",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
             handoverRequest(database, request, std::move(callback), id, "configuration", true);
@@ -104,6 +123,12 @@ void registerHandoverController(const drogon::orm::DbClientPtr &database)
             handoverRequest(database, request, std::move(callback), id,
                 request->method() == drogon::Post ? "submit" : "overview");
         }, {drogon::Get, drogon::Post});
+    for (const auto &action : {"end", "refresh-transfer", "incoming"})
+        drogon::app().registerHandler(std::string("/api/reservations/{1}/handover/") + action,
+            [database, action = std::string(action)](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
+                handoverRequest(database, request, std::move(callback), id, action);
+            }, std::string(action) == "incoming" ? std::vector<drogon::internal::HttpConstraint>{drogon::Get, drogon::Post}
+                                                : std::vector<drogon::internal::HttpConstraint>{drogon::Post});
     drogon::app().registerHandler("/api/reservations/{1}/handover/attachments",
         [database](const drogon::HttpRequestPtr &request, Callback &&callback, std::string id) {
             handoverRequest(database, request, std::move(callback), id, "attachment");

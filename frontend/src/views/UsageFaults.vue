@@ -1,56 +1,33 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { searchResources } from '../api/resources'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import type { AuthenticatedUser } from '../types/auth'
 import type { FaultTarget } from '../types/faults'
 import type { MyReservation } from '../types/resources'
-import type { UsageRecord } from '../types/usage'
+import type { UsageRecord, UsageResource } from '../types/usage'
 import FaultReportForm from './FaultReportForm.vue'
 import FaultDetail from './FaultDetail.vue'
 
 const props = defineProps<{
   reservation: MyReservation
   usage: UsageRecord
+  resources: UsageResource[]
   user: AuthenticatedUser
 }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
-const targets = ref<FaultTarget[]>([])
 const selected = ref('')
-const loading = ref(false)
 const formBusy = ref(false)
 const detailBusy = ref(false)
-const error = ref('')
-const busy = computed(() => loading.value || formBusy.value || detailBusy.value)
+const busy = computed(() => formBusy.value || detailBusy.value)
 watch(busy, (value) => emit('busy', value))
-async function loadTargets() {
-  loading.value = true
-  error.value = ''
-  try {
-    const resources = await searchResources({
-      laboratoryId: props.reservation.resource.laboratory.id,
-      name: '',
-    })
-    const allowed = resources.filter(
-      (item) =>
-        item.type === 'laboratory' ||
-        props.reservation.resource.type === 'laboratory' ||
-        item.id === props.reservation.resource.id,
-    )
-    const isBookedResource = (item: FaultTarget) =>
-      item.type === props.reservation.resource.type &&
-      item.id === props.reservation.resource.id
-    targets.value = [
-      ...allowed.filter(isBookedResource),
-      ...allowed.filter((item) => !isBookedResource(item)),
-    ]
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '故障资源读取失败。'
-    targets.value = []
-  } finally {
-    loading.value = false
-  }
-}
-onMounted(loadTargets)
+const targets = computed(() => {
+  const isBookedResource = (item: FaultTarget) =>
+    item.type === props.reservation.resource.type &&
+    item.id === props.reservation.resource.id
+  return [
+    ...props.resources.filter(isBookedResource),
+    ...props.resources.filter((item) => !isBookedResource(item)),
+  ]
+})
 onUnmounted(() => emit('busy', false))
 </script>
 <template>
@@ -75,11 +52,6 @@ onUnmounted(() => emit('busy', false))
     </article>
     <details v-if="usage.status !== 'completed'">
       <summary>上报本次使用的故障</summary>
-      <p v-if="loading" role="status">正在读取可上报资源…</p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <button v-if="error" :disabled="busy" @click="loadTargets">
-        重新读取故障资源
-      </button>
       <FaultReportForm
         v-if="targets.length"
         :targets="targets"

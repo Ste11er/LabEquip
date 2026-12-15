@@ -13,6 +13,11 @@ export const usageStatusLabels: Record<UsageRecord['status'], string> = {
   rectification: '整改中',
   completed: '交接完成',
 }
+export function usageStatusLabel(usage: UsageRecord): string {
+  if (usage.status === 'in_progress' && usage.ended_at)
+    return usage.handover ? '待接收人确认' : '已结束，未提交检查'
+  return usageStatusLabels[usage.status]
+}
 export interface HandoverForm {
   endedAt: string
   equipmentCondition: string

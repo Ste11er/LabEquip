@@ -26,12 +26,16 @@ def sql_literal(value):
 def provision_sql(account, name, role, password, labs):
     if not account.strip() or not name.strip():
         raise ValueError('账号和姓名不能为空。')
-    if role not in ('teacher', 'administrator') or (role == 'teacher' and labs):
-        raise ValueError('仅管理员账号可以分配管理实验室。')
+    if role not in ('teacher', 'administrator', 'platform_administrator'):
+        raise ValueError('请选择教师、实验室管理员或平台管理员角色。')
+    if labs and role != 'administrator':
+        raise ValueError('仅实验室管理员需要指定管理实验室。')
+    platform_admin = role == 'platform_administrator'
+    stored_role = 'administrator' if platform_admin else role
     salt, digest = password_fields(password)
-    values = ', '.join(sql_literal(v) for v in (account.strip(), name.strip(), role, salt, digest))
+    values = ', '.join(sql_literal(v) for v in (account.strip(), name.strip(), stored_role, salt, digest))
     statements = ['BEGIN;', 'SET LOCAL standard_conforming_strings = on;',
-                  f'INSERT INTO local_accounts(account, name, role, password_salt, password_hash) VALUES ({values});']
+                  f'INSERT INTO local_accounts(account, name, role, password_salt, password_hash, platform_admin) VALUES ({values}, {str(platform_admin).lower()});']
     for lab in dict.fromkeys(labs):
         statements.append(
             'INSERT INTO administrator_labs(account_id, lab_id) VALUES ('
@@ -45,7 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description='预建本地教师或管理员账号，不覆盖已有账号。')
     parser.add_argument('--account', required=True)
     parser.add_argument('--name', required=True)
-    parser.add_argument('--role', choices=('teacher', 'administrator'), required=True)
+    parser.add_argument('--role', choices=('teacher', 'administrator', 'platform_administrator'), required=True)
     parser.add_argument('--lab', action='append', default=[], help='已存在的实验室编号，可重复传入')
     args = parser.parse_args()
     connection = os.environ.get('LAB_DATABASE_URL')

@@ -15,8 +15,16 @@ export interface ResourcePermission {
   type: 'admission' | 'qualification'
   equipment_id: string | null
   category_id: string | null
+  laboratory_id: string
   role: ResourcePerson['role']
   person_id: string
+}
+export interface CategoryScope {
+  category_id: string
+  laboratory_id: string
+  code: string
+  name: string
+  device_count: number
 }
 export interface ResourceOpening {
   resource_type: 'laboratory' | 'equipment'
@@ -29,6 +37,7 @@ export interface ResourceConditions {
   access_requirement: string
   equipment: ConditionEquipment[]
   categories: { id: string; code: string; name: string }[]
+  category_scopes: CategoryScope[]
   people: ResourcePerson[]
   openings: ResourceOpening[]
   permissions: ResourcePermission[]

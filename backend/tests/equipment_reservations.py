@@ -59,7 +59,7 @@ def check_equipment_reservations(student, psql):
     assert book(5)[0] == 403
     assert book(2,start=660,end=690)[0] == 201
     assert book(3)[0] == 403
-    sql(f"INSERT INTO equipment_qualifications(category_id,student_id) VALUES ({category},{student_id})")
+    sql(f"INSERT INTO equipment_qualifications(category_id,student_id,laboratory_id) VALUES ({category},{student_id},{lab})")
     assert book(3,start=960,end=990)[0] == 201
     assert book(4)[0] == 403
     assert book(2,start=630,end=660,client=teacher)[0] == 403  # Student grants do not pass to a teacher.
