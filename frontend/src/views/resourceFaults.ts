@@ -11,6 +11,10 @@ export const faultStatusLabels = {
   reported: '待核实',
   dismissed: '核实不成立',
   confirmed: '故障已确认',
+  processing: '处理中',
+  pending_review: '待复查',
+  resolved: '已解决',
+  archived: '已归档',
 }
 export const faultRepairStatusLabels = {
   pending_review: '待复查',
@@ -25,6 +29,8 @@ export const faultActionLabels = {
   handling: '记录现场处置',
   repair: '登记维修结果',
   repair_review: '复查维修结果',
+  start: '开始处理',
+  archive: '故障归档',
 }
 export const faultTargetKey = (target: FaultTarget) =>
   `${target.type}:${target.id}`

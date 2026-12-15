@@ -91,6 +91,21 @@ export async function recordFaultHandling(
   ).fault
 }
 
+export async function changeFaultStatus(
+  lab: string,
+  id: string,
+  revision: number,
+  action: 'start' | 'archive',
+): Promise<FaultReport> {
+  return (
+    await handoverRequest<{ fault: FaultReport }>(
+      `/admin/labs/${encodeURIComponent(lab)}/faults/${encodeURIComponent(id)}/${action}`,
+      { revision },
+      '故障',
+    )
+  ).fault
+}
+
 export async function recordFaultRepair(
   lab: string,
   id: string,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import {
   createFault,
+  changeFaultStatus,
   faultPhotoUrl,
   faultReports,
   loadFault,
@@ -252,7 +253,7 @@ test('repair reviews send the displayed fault revision and use the server result
   const requests: { path: string; body: unknown }[] = []
   const response = {
     ...fault,
-    status: 'confirmed',
+    status: 'resolved',
     resource: {
       ...fault.resource,
       status: 'active',
@@ -288,4 +289,21 @@ test('repair reviews send the displayed fault revision and use the server result
       body: { decision: 'pass', opinion: '检查通过', revision: 3 },
     },
   ])
+})
+
+test('start and archive post the current revision and return the updated fault', async () => {
+  for (const [action, status] of [
+    ['start', 'processing'],
+    ['archive', 'archived'],
+  ] as const) {
+    globalThis.fetch = async (path, options) => {
+      assert.equal(String(path), '/api/admin/labs/1/faults/12/' + action)
+      assert.equal(options?.method, 'POST')
+      assert.deepEqual(JSON.parse(String(options.body)), { revision: 4 })
+      return Response.json({ fault: { ...fault, status, revision: 5 } })
+    }
+    const updated = await changeFaultStatus('1', '12', 4, action)
+    assert.equal(updated.status, status)
+    assert.equal(updated.revision, 5)
+  }
 })

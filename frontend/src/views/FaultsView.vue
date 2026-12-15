@@ -14,7 +14,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const records = ref<FaultReport[] | null>(null)
-const status = ref<FaultStatus | ''>(props.labId ? 'reported' : '')
+const status = ref<FaultStatus | ''>('')
 const loading = ref(false)
 const formBusy = ref(false)
 const detailBusy = ref(false)
@@ -58,7 +58,7 @@ onUnmounted(() => emit('busy', false))
         <p class="muted">
           {{
             labId
-              ? '核实故障、处理停用影响并复查维修结果。'
+              ? '核实故障、登记维修结果，复查通过后可归档。'
               : '从本人预约详情中上报，查看核实结果和处理记录。'
           }}
         </p>
@@ -76,9 +76,13 @@ onUnmounted(() => emit('busy', false))
     <label class="review-filter"
       >故障状态<select v-model="status" :disabled="busy" @change="refresh">
         <option value="">全部状态</option>
-        <option value="reported">待核实</option>
-        <option value="dismissed">核实不成立</option>
-        <option value="confirmed">故障已确认</option>
+        <option
+          v-for="(label, key) in faultStatusLabels"
+          :key="key"
+          :value="key"
+        >
+          {{ label }}
+        </option>
       </select></label
     >
     <p v-if="loading" role="status">正在读取故障列表…</p>
@@ -93,7 +97,7 @@ onUnmounted(() => emit('busy', false))
           <strong>{{ item.resource.name }}</strong>
           <p>
             {{ item.resource.code }} · {{ faultStatusLabels[item.status] }}
-            <template v-if="item.repair">
+            <template v-if="item.repair && item.status !== 'pending_review'">
               · {{ faultRepairStatusLabels[item.repair.status] }}
             </template>
           </p>

@@ -8,7 +8,14 @@ export interface FaultTarget {
   code: string
   name: string
 }
-export type FaultStatus = 'reported' | 'dismissed' | 'confirmed'
+export type FaultStatus =
+  | 'reported'
+  | 'dismissed'
+  | 'confirmed'
+  | 'processing'
+  | 'pending_review'
+  | 'resolved'
+  | 'archived'
 export interface FaultRepair {
   responsible_person: string
   result: string
@@ -62,6 +69,8 @@ export interface FaultReport {
       | 'handling'
       | 'repair'
       | 'repair_review'
+      | 'start'
+      | 'archive'
     reservation_id: string | null
     actor: ReviewPerson
     recorded_at: string
@@ -71,6 +80,7 @@ export interface FaultReport {
       note?: string
       attachment_id?: string
       previous_status?: ResourceStatus
+      previous_fault_status?: FaultStatus
       cancel_reservation_ids?: string[]
       retain_reservation_ids?: string[]
       responsible_person?: string

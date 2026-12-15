@@ -59,6 +59,7 @@ def check_resource_repairs(student, psql):
         assert status == 200, payload
         updated = payload['fault']
         assert updated['revision'] == fault['revision'] + 1
+        assert updated['status'] == 'pending_review'
         assert updated['repair']['status'] == 'pending_review'
         assert updated['repair']['recorded_by']['id'] == aid
         assert updated['repair']['recorded_at']
@@ -95,11 +96,18 @@ def check_resource_repairs(student, psql):
     assert update(fault, 'repair', responsible_person='\t\n', result='检查')[0] == 400
     assert update(fault, 'repair', responsible_person='王工', result=True)[0] == 400
     assert update(fault, 'repair-review', decision='pass', opinion='通过')[0] == 409
+    assert update(fault, 'archive')[0] == 409
+    assert update(fault, 'start', outsider)[0] == 403
+    fault = update(fault, 'start')[1]['fault']
+    assert fault['status'] == 'processing' and fault['history'][-1]['action'] == 'start'
+    assert update(fault, 'start')[0] == 409
     fault = record(fault)
+    assert update(fault, 'archive')[0] == 409
     assert fault['resource']['status'] == 'disabled'
     assert update(original, 'repair-review', decision='pass', opinion='版本过期')[0] == 409
     assert update(fault, 'repair', responsible_person='王工', result='重复提交')[0] == 409
     fault = review(fault, 'fail', '负载测试仍不稳定。')
+    assert fault['status'] == 'processing'
     assert fault['repair']['status'] == 'rejected'
     assert fault['resource']['status'] == 'disabled' and reserve(device)[0] == 409
     fault = record(fault, '重新接线并完成负载测试。')
@@ -161,3 +169,24 @@ def check_resource_repairs(student, psql):
     status, replacement, _ = reserve(device)
     assert status == 201 and replacement['reservation']['id'] != booking, replacement
     print('PASS T-023 atomic review and restoration, overlapping faults, independent lab/device states and unchanged cancellation')
+
+    assert restored['status'] == 'resolved'
+    assert update(restored, 'archive', outsider)[0] == 403
+    assert update(restored, 'archive', student)[0] == 403
+    assert update(same_target, 'archive')[0] == 409
+    archived = update(restored, 'archive', reviewer)[1]['fault']
+    assert archived['status'] == 'archived' and archived['repair'] == restored['repair']
+    assert archived['history'][-1]['action'] == 'archive'
+    assert archived['history'][-1]['actor']['id'] == reviewer_id
+    for operation in ('archive', 'start', 'handling', 'verify', 'repair', 'repair-review'):
+        assert update(archived, operation)[0] == 409
+    for path in ('/api/faults/me', f'/api/admin/labs/{lab}/faults'):
+        records = admin.request(path + '?status=archived')[1]['faults']
+        assert [item['id'] for item in records] == [archived['id']]
+    again = create('equipment', device)
+    assert again['id'] != archived['id'] and again['status'] == 'reported'
+    assert update(again, 'archive')[0] == 409
+    dismissed = update(again, 'verify', decision='dismiss', opinion='检查正常')[1]['fault']
+    assert update(dismissed, 'archive')[1]['fault']['status'] == 'archived'
+    assert read(archived) == archived
+    print('PASS fault processing, archive permissions, read-only history and independent recurrence')

@@ -384,7 +384,7 @@
 | `POST /api/admin/labs/{lab}/faults/{id}/verify` | 核实不成立或确认停用，返回更新后的 `fault` |
 | `POST /api/admin/labs/{lab}/faults/{id}/handling` | 记录已登记使用的线下处置，返回更新后的 `fault` |
 
-所有接口要求登录，所有响应均不缓存，JSON 响应含 `timezone: "Asia/Shanghai"`。列表 `status` 可为空、`reported`、`dismissed` 或 `confirmed`。编号均为字符串，版本为整数。详情包含 `id`、`laboratory_id`、`resource`、`reservation_id`、`description`、`reporter`、`status`、`revision`、`reported_at`、`verified_by`、`verified_at`、`verification_opinion`、`attachments`、`impacts`、`history`；时间按北京时间输出，尚未核实的核实字段为 `null`。
+所有接口要求登录，所有响应均不缓存，JSON 响应含 `timezone: "Asia/Shanghai"`。列表 `status` 留空时返回全部状态，可选 `reported`（待核实）、`dismissed`（核实不成立）、`confirmed`（故障已确认）、`processing`（处理中）、`pending_review`（待复查）、`resolved`（已解决）或 `archived`（已归档）。编号均为字符串，版本为整数。详情包含 `id`、`laboratory_id`、`resource`、`reservation_id`、`description`、`reporter`、`status`、`revision`、`reported_at`、`verified_by`、`verified_at`、`verification_opinion`、`attachments`、`impacts`、`history`；时间按北京时间输出，尚未核实的核实字段为 `null`。
 
 ### 上报及照片
 
@@ -477,14 +477,16 @@
 
 | 方法与路径 | 请求 |
 | --- | --- |
+| `POST /api/admin/labs/{lab}/faults/{id}/start` | `{"revision":1}`，将已确认的故障标为处理中 |
 | `POST /api/admin/labs/{lab}/faults/{id}/repair` | `{"revision":1,"responsible_person":"王工","result":"已更换损坏部件并完成测试。"}` |
 | `POST /api/admin/labs/{lab}/faults/{id}/repair-review` | `{"revision":2,"decision":"pass","opinion":"功能和安全检查均通过。"}` |
+| `POST /api/admin/labs/{lab}/faults/{id}/archive` | `{"revision":3}`，归档已解决或核实不成立的故障 |
 
-两项操作均限当前实验室的管理员，成功返回 200、更新后的 `fault` 和 `timezone`。维修责任人填写实际处理人的姓名，可记录线下维修人员。系统从会话记录登记人和复查人。责任人为 1—200 字符，结果和意见为 1—5000 字符。参数错误返回 400，未登录返回 401，无管理权限返回 403，故障缺失或不属于路径实验室返回 404，故障或维修状态不符、资源未停用或版本过期返回 409。
+以上操作均须提交最新的 `revision`，仅限有该实验室管理权限的管理员，成功返回 200、更新后的 `fault` 和 `timezone`。维修责任人填写实际处理人的姓名，可记录线下维修人员。系统从会话记录登记人和复查人。责任人为 1—200 字符，结果和意见为 1—5000 字符。参数错误返回 400，未登录返回 401，无管理权限返回 403，故障缺失或不属于路径实验室返回 404，故障或维修状态不符、资源未停用或版本过期返回 409。
 
-已确认且资源停用的故障可登记维修结果，状态为 `pending_review`。管理员复查可提交 `pass` 或 `fail`。不通过时状态为 `rejected`，资源继续停用，重新登记结果后可再次复查。通过时状态为 `passed`。同一资源的已确认故障全部通过后，服务端恢复该资源的自身状态。设备恢复后，所属实验室若仍关闭，设备依然不可预约。实验室恢复后，仍停用的设备继续禁止单台预约，并阻止整室预约。已取消预约继续显示取消状态和原通知。
+资源停用后，可在已确认或处理中登记维修结果，故障和维修状态均变为 `pending_review`。管理员复查可提交 `pass` 或 `fail`。不通过时 `repair.status` 为 `rejected`，故障退回 `processing`，资源继续停用，重新登记结果后可再次复查。通过时 `repair.status` 为 `passed`，故障进入 `resolved`。同一资源的已确认故障全部通过后，服务端恢复该资源的自身状态。设备恢复后，所属实验室若仍关闭，设备依然不可预约。实验室恢复后，仍停用的设备继续禁止单台预约，并阻止整室预约。已取消预约继续显示取消状态和原通知。
 
-现有故障详情和列表包含 `repair`，尚未登记维修时为 `null`。该对象返回 `responsible_person`、`result`、`status`、`recorded_by`、`recorded_at`、`reviewed_by`、`reviewed_at` 和 `review_opinion`。历次登记和复查保存在 `history`，动作分别为 `repair` 和 `repair_review`。复查事件的 `details.resource_restored` 标记本次操作是否恢复了目标资源。故障的 `status` 仍表示原核实结论，资源当前状态见 `resource.status` 和 `resource.laboratory_status`。
+现有故障详情和列表包含 `repair`，尚未登记维修时为 `null`。该对象返回 `responsible_person`、`result`、`status`、`recorded_by`、`recorded_at`、`reviewed_by`、`reviewed_at` 和 `review_opinion`。历次登记和复查保存在 `history`，动作分别为 `repair` 和 `repair_review`。复查事件的 `details.resource_restored` 标记本次操作是否恢复了目标资源。开始处理和手动归档分别记录 `start` 和 `archive` 事件，`details.previous_fault_status` 保存操作前的状态。归档后仅可读取，重复发生的故障须重新上报。资源当前状态见 `resource.status` 和 `resource.laboratory_status`。
 
 维修结果、故障版本、资源状态与历史在同一事务处理，并与停用及预约共用实验室锁。失败时返回 503，事务回滚。响应不确定时先读取故障详情。
 

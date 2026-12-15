@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
+  changeFaultStatus,
   faultPhotoUrl,
   loadFault,
   previewFault,
@@ -140,6 +141,19 @@ async function persist(operation: () => Promise<FaultReport>, success: string) {
     emit('busy', false)
   }
 }
+function changeStatus(action: 'start' | 'archive') {
+  const current = fault.value
+  if (!current || !canManage.value) return
+  if (
+    action === 'archive' &&
+    !window.confirm(`确认归档故障 #${current.id}？归档后仅可查看。`)
+  )
+    return
+  void persist(
+    () => changeFaultStatus(props.labId!, props.id, current.revision, action),
+    action === 'start' ? '已开始处理，请在维修后登记结果。' : '故障已归档。',
+  )
+}
 function recordRepair(input: RepairInput) {
   const current = fault.value
   if (!current || !canManage.value) return
@@ -153,7 +167,7 @@ function reviewRepair(input: RepairReviewInput) {
   if (!current || !canManage.value) return
   void persist(
     () => reviewFaultRepair(props.labId!, props.id, current.revision, input),
-    input.decision === 'pass' ? '已保存复查通过。' : '已退回重新维修。',
+    input.decision === 'pass' ? '复查通过，故障已解决。' : '已退回重新维修。',
   )
 }
 function verify() {
@@ -385,10 +399,21 @@ onUnmounted(() => emit('busy', false))
           </button>
         </fieldset>
       </form>
+      <button
+        v-if="canManage && fault.status === 'confirmed'"
+        :disabled="busy"
+        @click="changeStatus('start')"
+      >
+        开始处理
+      </button>
       <FaultRepairPanel
-        v-if="fault.status === 'confirmed'"
+        v-if="
+          fault.status === 'confirmed' ||
+          fault.status === 'processing' ||
+          fault.repair
+        "
         :fault="fault"
-        :can-manage="canManage"
+        :can-manage="canManage && fault.status !== 'archived'"
         :busy="busy"
         @repair="recordRepair"
         @review="reviewRepair"
@@ -419,11 +444,20 @@ onUnmounted(() => emit('busy', false))
               {{ item.handled_at }}（北京时间）</small
             >
           </p>
-          <p v-else-if="item.effect === 'retained'" class="muted">
+          <p
+            v-else-if="
+              item.effect === 'retained' && fault.status !== 'archived'
+            "
+            class="muted"
+          >
             等待管理员记录联系负责人及现场处置情况。
           </p>
           <form
-            v-if="canManage && item.effect === 'retained'"
+            v-if="
+              canManage &&
+              fault.status !== 'archived' &&
+              item.effect === 'retained'
+            "
             class="handover-form"
             @submit.prevent="handle(item.reservation_id)"
           >
@@ -444,6 +478,19 @@ onUnmounted(() => emit('busy', false))
           </form>
         </article>
       </section>
+      <button
+        v-if="
+          canManage &&
+          (fault.status === 'resolved' || fault.status === 'dismissed')
+        "
+        :disabled="busy"
+        @click="changeStatus('archive')"
+      >
+        归档故障
+      </button>
+      <p v-if="fault.status === 'archived'" class="muted">
+        已归档，仅可查看。若故障再次发生，请重新上报。
+      </p>
       <details class="review-history">
         <summary>故障处理历史（{{ fault.history.length }}）</summary>
         <ol>
@@ -451,6 +498,16 @@ onUnmounted(() => emit('busy', false))
             <strong>{{ faultActionLabels[event.action] }}</strong> ·
             {{ event.actor.name }}
             <small>{{ event.recorded_at }}（北京时间）</small>
+            <p
+              v-if="
+                event.action === 'archive' &&
+                event.details.previous_fault_status
+              "
+            >
+              归档前状态：{{
+                faultStatusLabels[event.details.previous_fault_status]
+              }}
+            </p>
             <p v-if="event.reservation_id">
               关联预约 #{{ event.reservation_id }}
             </p>

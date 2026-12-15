@@ -1018,7 +1018,7 @@ CREATE TABLE IF NOT EXISTS resource_faults (
     reservation_id BIGINT REFERENCES reservations(id),
     description TEXT NOT NULL CHECK (btrim(description)<>''),
     reporter JSONB NOT NULL,
-    status TEXT NOT NULL DEFAULT 'reported' CHECK (status IN ('reported','dismissed','confirmed')),
+    status TEXT NOT NULL DEFAULT 'reported',
     revision INTEGER NOT NULL DEFAULT 0,
     reported_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     verified_by JSONB,
@@ -1058,7 +1058,7 @@ CREATE TABLE IF NOT EXISTS fault_events (
 
 ALTER TABLE fault_events DROP CONSTRAINT IF EXISTS fault_events_action_check;
 ALTER TABLE fault_events ADD CONSTRAINT fault_events_action_check
-    CHECK (action IN ('report','attachment','dismiss','disable','handling','repair','repair_review'));
+    CHECK (action IN ('report','attachment','dismiss','disable','handling','start','repair','repair_review','archive'));
 
 CREATE TABLE IF NOT EXISTS fault_repairs (
     fault_id BIGINT PRIMARY KEY REFERENCES resource_faults(id),
@@ -1071,6 +1071,13 @@ CREATE TABLE IF NOT EXISTS fault_repairs (
     reviewed_at TIMESTAMPTZ,
     review_opinion TEXT
 );
+
+ALTER TABLE resource_faults DROP CONSTRAINT IF EXISTS resource_faults_status_check;
+ALTER TABLE resource_faults ADD CONSTRAINT resource_faults_status_check CHECK (status IN ('reported','dismissed','confirmed','processing','pending_review','resolved','archived'));
+
+UPDATE resource_faults f SET status=CASE r.status
+    WHEN 'passed' THEN 'resolved' WHEN 'rejected' THEN 'processing' ELSE 'pending_review' END
+FROM fault_repairs r WHERE r.fault_id=f.id AND f.status='confirmed';
 
 CREATE OR REPLACE FUNCTION usage_record_details(p_reservation BIGINT)
 RETURNS JSONB LANGUAGE sql STABLE AS $$
@@ -2003,7 +2010,7 @@ BEGIN
     can_manage := p_role='administrator' AND operation<>'mine';
     IF operation IN ('managed','mine') THEN
         IF operation='managed' AND NOT can_manage THEN RETURN jsonb_build_object('http_status',403,'message','仅所属管理员可查看实验室故障。'); END IF;
-        IF COALESCE(data->>'status','') NOT IN ('','reported','dismissed','confirmed') THEN
+        IF COALESCE(data->>'status','') NOT IN ('','reported','dismissed','confirmed','processing','pending_review','resolved','archived') THEN
             RETURN jsonb_build_object('http_status',400,'message','故障状态筛选无效。');
         END IF;
         RETURN jsonb_build_object('http_status',200,'faults',COALESCE((SELECT jsonb_agg(fault_details(f.id,p_role,p_user) ORDER BY f.id DESC)
@@ -2038,6 +2045,9 @@ BEGIN
     is_reporter := report.reporter->>'role'=p_role AND report.reporter->>'id'=p_user::TEXT;
     IF NOT can_manage AND NOT is_reporter THEN RETURN jsonb_build_object('http_status',404,'message','未找到本人的该故障记录。'); END IF;
     IF operation='overview' THEN RETURN jsonb_build_object('http_status',200,'fault',fault_details(p_fault,p_role,p_user)); END IF;
+    IF report.status='archived' THEN
+        RETURN jsonb_build_object('http_status',409,'message','故障已归档，仅可查看。再次发生请重新上报。');
+    END IF;
     IF operation='attachment' THEN
         IF NOT is_reporter THEN RETURN jsonb_build_object('http_status',403,'message','仅上报人可补充故障照片。'); END IF;
         IF report.status<>'reported' THEN RETURN jsonb_build_object('http_status',409,'message','故障已核实，不能再补充照片。'); END IF;
@@ -2113,8 +2123,19 @@ BEGIN
             jsonb_build_object('opinion',btrim(data->>'opinion'))||CASE WHEN decision='disable' THEN
                 jsonb_build_object('previous_status',resource_state,'cancel_reservation_ids',impact->'cancel_reservation_ids',
                     'retain_reservation_ids',impact->'retain_reservation_ids') ELSE '{}'::jsonb END,observed_at);
+    ELSIF operation IN ('start','archive') THEN
+        IF operation='start' AND report.status<>'confirmed' THEN
+            RETURN jsonb_build_object('http_status',409,'message','仅已确认的故障可以开始处理。');
+        END IF;
+        IF operation='archive' AND report.status NOT IN ('resolved','dismissed') THEN
+            RETURN jsonb_build_object('http_status',409,'message','仅已解决或核实不成立的故障可以归档。');
+        END IF;
+        UPDATE resource_faults SET revision=revision+1,
+            status=CASE WHEN operation='start' THEN 'processing' ELSE 'archived' END WHERE id=p_fault;
+        INSERT INTO fault_events(fault_id,action,actor,details,recorded_at)
+        VALUES(p_fault,operation,actor,jsonb_build_object('previous_fault_status',report.status),observed_at);
     ELSIF operation='handling' THEN
-        IF report.status<>'confirmed' THEN RETURN jsonb_build_object('http_status',409,'message','请先核实并停用资源。'); END IF;
+        IF report.status NOT IN ('confirmed','processing','pending_review','resolved') THEN RETURN jsonb_build_object('http_status',409,'message','请先核实并停用资源。'); END IF;
         IF jsonb_typeof(data->'reservation_id') IS DISTINCT FROM 'string' OR data->>'reservation_id' !~ '^[1-9][0-9]{0,17}$' OR
             jsonb_typeof(data->'note') IS DISTINCT FROM 'string' OR btrim(data->>'note')='' OR length(data->>'note')>5000 THEN
             RETURN jsonb_build_object('http_status',400,'message','请提供受影响预约及 1—5000 字符的线下处置情况。');
@@ -2130,7 +2151,7 @@ BEGIN
         resource_state := CASE WHEN target_device IS NULL THEN
             (SELECT status FROM laboratories WHERE id=target_lab)
             ELSE (SELECT status FROM equipment WHERE id=target_device) END;
-        IF report.status<>'confirmed' OR resource_state<>'disabled' THEN
+        IF report.status NOT IN ('confirmed','processing','pending_review') OR resource_state<>'disabled' THEN
             RETURN jsonb_build_object('http_status',409,'message','仅可处理已确认且资源处于停用状态的故障。');
         END IF;
         SELECT status INTO repair_status FROM fault_repairs WHERE fault_id=p_fault;
@@ -2165,9 +2186,9 @@ BEGIN
                 reviewed_by=actor,reviewed_at=observed_at,review_opinion=btrim(data->>'opinion')
             WHERE fault_id=p_fault;
             restore_resource := decision='pass' AND NOT EXISTS (
-                SELECT 1 FROM resource_faults f LEFT JOIN fault_repairs r ON r.fault_id=f.id
+                SELECT 1 FROM resource_faults f
                 WHERE f.laboratory_id=target_lab AND f.equipment_id IS NOT DISTINCT FROM target_device
-                    AND f.id<>p_fault AND f.status='confirmed' AND r.status IS DISTINCT FROM 'passed'
+                    AND f.id<>p_fault AND f.status IN ('confirmed','processing','pending_review')
             );
             IF restore_resource THEN
                 IF target_device IS NULL THEN
@@ -2179,7 +2200,9 @@ BEGIN
             event_details := jsonb_build_object('decision',decision,'opinion',btrim(data->>'opinion'),
                 'resource_restored',restore_resource);
         END IF;
-        UPDATE resource_faults SET revision=revision+1 WHERE id=p_fault;
+        UPDATE resource_faults SET revision=revision+1,status=CASE
+            WHEN operation='repair' THEN 'pending_review'
+            WHEN decision='pass' THEN 'resolved' ELSE 'processing' END WHERE id=p_fault;
         INSERT INTO fault_events(fault_id,action,actor,details,recorded_at)
         VALUES(p_fault,CASE WHEN operation='repair' THEN 'repair' ELSE 'repair_review' END,
             actor,event_details,observed_at);
